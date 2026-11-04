@@ -11,8 +11,8 @@ export const LOCAL_ID_PREFIX = 'local-'
 export const MAX_SYNC_ATTEMPTS = 20
 
 /**
- * The server's nightly / 3:06 pm fallback closes a forgotten session as a
- * 7:00 am – 3:06 pm day (TV9). A queued clock-out only overrides that when it
+ * The server's nightly / 3:06 pm fallback closes a forgotten session at
+ * 3:06 pm, keeping the clock-in (TV9). A queued clock-out only overrides that when it
  * looks like the automatic close; AUTO_CAP_HOURS is kept for older rows closed
  * under the previous 16-hour rule.
  */

@@ -536,7 +536,7 @@ export async function fetchMyOvertimeRequests(): Promise<MyOvertimeRequest[]> {
 /**
  * A cached session older than this is ignored by the "already clocked in"
  * guard. Forgotten clock-outs are closed by the SERVER (TV9): at 3:06 pm on a
- * weekday, or overnight, as a 7:00 am – 3:06 pm day — never as overtime.
+ * weekday, or overnight, at 3:06 pm with the clock-in kept — never as overtime.
  */
 export const AUTO_CLOCK_OUT_HOURS = 16;
 

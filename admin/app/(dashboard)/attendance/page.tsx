@@ -329,7 +329,7 @@ export default async function AttendancePage({
                           ? formatDuration(s.clocked_in_at, s.clocked_out_at)
                           : <span className="text-slate-300">&mdash;</span>}
                         {s.auto_closed && (
-                          <span title="Still clocked in at 3:06 pm with no overtime request — recorded as 7:00 am to 3:06 pm" className="ml-2 inline-block rounded-full bg-amber-50 text-amber-700 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide align-middle">
+                          <span title="Clocked out automatically at 3:06 pm (no overtime request). The clock-in is the worker's own." className="ml-2 inline-block rounded-full bg-amber-50 text-amber-700 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide align-middle">
                             auto
                           </span>
                         )}

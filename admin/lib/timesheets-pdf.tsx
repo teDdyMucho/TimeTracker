@@ -142,7 +142,7 @@ export function TimesheetsPdf({ heading, meta, generatedAt, sections }: Timeshee
         )}
 
         <View style={styles.footer} fixed>
-          <Text>Timevera — Build One / ARKO Joinery · * clock-out recorded automatically (7:00 am – 3:06 pm)</Text>
+          <Text>Timevera — Build One / ARKO Joinery · * clocked out automatically at 3:06 pm</Text>
           <Text>Generated {generatedAt}</Text>
         </View>
       </Page>

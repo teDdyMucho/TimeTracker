@@ -14,7 +14,7 @@ Robbie's list of 20 Oct 2026 (TV1–TV11), what was built, the test used for eac
 | TV6 | Hours go to the project; wages to the employee's own employer | Yes | Engine unit tests + admin script | New "Employer (payroll)" per employee; pay runs and the Xero push group by employer; project cost reports unchanged. |
 | TV7 | Hours by project per pay period: project, employee, company, regular, overtime, total; no dollars | Yes | Admin script | Reports → Hours by Project, Excel and CSV. |
 | TV8 | No notifications on Saturday / Sunday except overtime approval | Yes | SQL review + app code review | Server pushes are suppressed at weekends except overtime request / approved / declined; phone reminders (6:50, 7:10, 2:55, 5:00) are Monday–Friday only. |
-| TV9 | 2:55 pm reminder; 3:06 pm auto clock-out recorded 7:00–3:06 unless an overtime request is in; never creates overtime | Yes | DB script (nightly fallback), engine test (7:00–3:06 = 7.6 h, no OT) | The 3:06 pm job runs on weekdays; the overnight job closes anything still open the same way. Both mark the row "auto" for the office. |
+| TV9 | 2:55 pm reminder; 3:06 pm auto clock-out recorded 7:00–3:06 unless an overtime request is in; never creates overtime | Yes | DB script (nightly fallback), engine test (7:00–3:06 = 7.6 h, no OT) | The 3:06 pm job runs on weekdays; the overnight job closes anything still open the same way. Both mark the row "auto" for the office. **Amended 4 Nov 2026 (0039): the clock-in is no longer rewritten to 7:00 am; only the clock-out is set to 3:06 pm.** |
 | TV10 | Download timesheets: any employee or all, any period, Excel and PDF | Yes | Admin script | Attendance → Download timesheets (Excel / PDF / CSV); Reports → Timesheets PDF / Excel. |
 | TV11 | Separate logins | Already the case | Verified | Timevera has its own Supabase Auth; every person signs in with their own email. Nothing is shared with the dashboard (see answers below). |
 
@@ -27,7 +27,7 @@ Robbie's list of 20 Oct 2026 (TV1–TV11), what was built, the test used for eac
 ## Assumptions made (say if any is wrong)
 
 - Weekend and public-holiday hours are paid at their loading without an overtime request (they are never "regular"). Only weekday hours over 7.6 need approval.
-- "Recorded as 7:00 am to 3:06 pm" is applied literally, whatever the actual clock-in time, so the day is exactly 7.6 paid hours. The office can edit the row (it is marked "auto").
+- "Recorded as 7:00 am to 3:06 pm" was applied literally, whatever the actual clock-in time, so the day was exactly 7.6 paid hours. **Withdrawn 4 Nov 2026 at Build One's request (0039): the real clock-in is kept and only the clock-out is set to 3:06 pm; 0040 restored the clock-ins rewritten between 21 Oct and 4 Nov.** The office can edit the row (it is marked "auto").
 - A session with an overtime request that is still open overnight is also closed as 7:00–3:06 (a missed clock-out must never create overtime); the office corrects the real finish time by hand.
 - Employer backfill: each existing employee's employer was set to the company they have the most attendance with since 1 September (else their first company). Check Employees → Employer column and correct any.
 - Approver backfill: active accounts named Robbie, Mitch/Mitchell, Chris Wynne, Terance/Terry. Chanelle is not flagged (view only). Change under Employees → Edit → "Can approve overtime".

@@ -9,7 +9,7 @@ const DAILY_KEY = 'dailyTimesheetReminderId';
 /**
  * End-of-day reminder (TV9): 2:55 pm device-local. Anyone still clocked in at
  * 3:06 pm without an overtime request is clocked out automatically by the
- * server and recorded as 7:00 am – 3:06 pm (a standard 7.6 h day).
+ * server at 3:06 pm; the clock-in is kept (0039, 4 Nov 2026).
  */
 export const CLOCK_OUT_REMINDERS: { hour: number; minute: number }[] = [
   { hour: 14, minute: 55 },
@@ -48,7 +48,7 @@ export async function scheduleClockOutReminder(clockedInAtISO: string): Promise<
       const id = await Notifications.scheduleNotificationAsync({
         content: {
           title: 'Clock out by 3:06 pm',
-          body: `It's ${formatClock(r.hour, r.minute)}. If you've finished, clock out now. Still clocked in at 3:06 pm with no overtime request = clocked out automatically as 7:00 am – 3:06 pm.`,
+          body: `It's ${formatClock(r.hour, r.minute)}. If you've finished, clock out now. Still clocked in at 3:06 pm with no overtime request = clocked out automatically at 3:06 pm.`,
           sound: true,
         },
         // A trigger without `type` matches no parser in expo-notifications and

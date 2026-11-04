@@ -126,7 +126,7 @@ export default function Home() {
         await cacheActiveSession(userId, shown);
 
         // Forgotten clock-outs are closed by the SERVER (TV9): at 3:06 pm on a
-        // weekday, or overnight, as a 7:00 am – 3:06 pm day. Nothing to do here.
+        // weekday, or overnight, at 3:06 pm, clock-in kept. Nothing to do here.
         setOffline(false);
         setSummary(s);
         setRecent(r);
@@ -551,7 +551,7 @@ export default function Home() {
                     </>
                   ) : (
                     <Text className="text-muted text-xs mt-1">
-                      Still clocked in at 3:06 pm with no overtime request? You&rsquo;ll be clocked out automatically and the day recorded as 7:00 am – 3:06 pm.
+                      Still clocked in at 3:06 pm with no overtime request? You&rsquo;ll be clocked out automatically at 3:06 pm. Your clock-in time stays as it is.
                     </Text>
                   )}
                 </>

@@ -60,7 +60,7 @@ iPhone: ask the office for the App Store link. Android: open https://timevera.ne
 - **Switch Project** if you move to another job; your hours so far go to the first project.
 - **Working overtime?** Switch **Overtime today?** on, give the reason, pick who should approve it (Robbie, Mitch, Chris or Terry) and tap **Send request now**. They get a notification with Approve / Reject. While your request is in, you will not be clocked out automatically at 3:06 pm.
 - Reminders on work days: 6:50 and 7:10 in the morning if you have not clocked in, and 2:55 pm to clock out (you can turn these off in Settings). No reminders on Saturdays or Sundays.
-- **3:06 pm rule:** anyone still clocked in at 3:06 pm with no overtime request is clocked out automatically and the day is recorded as 7:00 am – 3:06 pm.
+- **3:06 pm rule:** anyone still clocked in at 3:06 pm with no overtime request is clocked out automatically at 3:06 pm. Your clock-in time stays as it was: if you switched to a project at 11:29, that row is 11:29 – 3:06 pm.
 
 ### Clocking out
 Tap **Clock Out**. If you worked overtime and have not sent a request yet, switch **Overtime today?** on, give the reason and pick the approver first; the request goes with your clock-out. You will see "Timesheet submitted — … logged". Your hours are paid once the office approves them; overtime is paid once your approver approves it (My Timesheets shows who approved it and when).
@@ -78,6 +78,6 @@ You can still clock in and out. The app saves it on your phone and shows a yello
 - **Settings:** profile photo, reminders on/off, Face ID / fingerprint lock, change password.
 
 ### If something goes wrong
-- "Automatically clocked out": you were still clocked in at 3:06 pm (or overnight) without an overtime request, so the day was recorded as 7:00 am – 3:06 pm. Tell the office if you really worked longer; they can correct it.
+- "Automatically clocked out": you were still clocked in at 3:06 pm (or overnight) without an overtime request, so you were clocked out at 3:06 pm. Your clock-in is unchanged. Tell the office if you really worked longer; they can correct it.
 - **Approvers (Robbie, Mitch, Chris, Terry):** Home shows "overtime requests to approve"; tap it, or use the Approve / Reject buttons on the notification itself.
 - Forgot your password: use "Forgot password?" on the sign-in screen, or ask the office to reset it.

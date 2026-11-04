@@ -250,7 +250,7 @@ export default function EditEmployeeForm({ employee, entities, supervisors = [],
             )}
             <p className="text-[11px] text-muted mt-1.5 leading-snug">
               {autoMode === 'standard'
-                ? 'Still clocked in at 3:06 pm with no overtime request = recorded as 7:00 am – 3:06 pm.'
+                ? 'Still clocked in at 3:06 pm with no overtime request = clocked out at 3:06 pm. The clock-in is left as it was.'
                 : autoMode === 'hours'
                   ? 'Closed that many hours after the real clock-in instead of at 3:06 pm (marked “auto” on Attendance).'
                   : 'Never clocked out automatically — not at 3:06 pm, not overnight. A forgotten clock-out stays open until this person or the office closes it.'}
