@@ -1,5 +1,3 @@
-import { createAdminClient } from '@/lib/server'
-
 export const XERO_AUTH_URL  = 'https://login.xero.com/identity/connect/authorize'
 export const XERO_TOKEN_URL = 'https://identity.xero.com/connect/token'
 export const XERO_CONN_URL  = 'https://api.xero.com/connections'
@@ -62,12 +60,81 @@ export async function getCustomConnectionToken(app: XeroApp = xeroApps()[0]): Pr
   return res.json()
 }
 
+/**
+ * Xero answered 429. Each organisation allows 60 calls a minute; `retryAfter`
+ * is how many seconds Xero says to wait.
+ */
+export class XeroRateLimitError extends Error {
+  retryAfter: number
+  constructor(retryAfter: number) {
+    super(`Xero is limiting requests for this organisation — try again in ${retryAfter > 120 ? `about ${Math.ceil(retryAfter / 60)} minutes` : `${retryAfter} seconds`}.`)
+    this.name = 'XeroRateLimitError'
+    this.retryAfter = retryAfter
+  }
+}
+
+/** A read Xero answered with an error. `status` is the HTTP status. */
+export class XeroHttpError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'XeroHttpError'
+    this.status = status
+  }
+}
+
+/**
+ * True when Xero refused a read because the connection is not allowed to make
+ * it (401 / 403: the scope was not granted). That is a fact about the
+ * connection, not a fault to retry — unlike a 5xx or a timeout.
+ */
+export function isXeroScopeError(e: unknown): boolean {
+  return e instanceof Error && e.name === 'XeroHttpError' && [401, 403].includes((e as XeroHttpError).status)
+}
+
+/** True for a XeroRateLimitError, whichever copy of this module threw it. */
+export function isXeroRateLimit(e: unknown): e is XeroRateLimitError {
+  return e instanceof Error && e.name === 'XeroRateLimitError' && typeof (e as XeroRateLimitError).retryAfter === 'number'
+}
+
+/**
+ * No single Xero call may hang a request: the host (Netlify) ends a request
+ * that runs too long, and the browser then sees a bare 502.
+ */
+export const XERO_TIMEOUT_MS = 8000
+
+/**
+ * Seconds Xero asks us to wait after a 429 (Retry-After header). A few seconds
+ * to a minute for the per-minute and concurrency limits; it can be hours for
+ * the daily limit, which the push reports instead of waiting out.
+ */
+export function retryAfterSeconds(res: { headers: { get(name: string): string | null } }): number {
+  const n = parseInt(res.headers.get('retry-after') ?? '', 10)
+  return Math.min(86_400, Math.max(1, Number.isFinite(n) ? n : 5))
+}
+
+/** fetch() with the timeout above; a timeout reads as a sentence, not "The operation was aborted". */
+async function xeroFetch(url: string, init: RequestInit): Promise<Response> {
+  try {
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(XERO_TIMEOUT_MS) })
+    // A token Xero no longer accepts must not be reused from the cache below.
+    if (res.status === 401) tokenCache.clear()
+    return res
+  } catch (e) {
+    if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+      throw new Error(`Xero did not answer within ${XERO_TIMEOUT_MS / 1000} seconds (${init.method ?? 'GET'} ${url.replace(/\?.*$/, '')}).`)
+    }
+    throw e
+  }
+}
+
 /** GET a Xero API endpoint with a valid token for the given tenant. */
 export async function xeroApiGet(url: string, token: string, tenantId: string): Promise<any> {
-  const res = await fetch(url, {
+  const res = await xeroFetch(url, {
     headers: { Authorization: `Bearer ${token}`, 'Xero-tenant-id': tenantId, Accept: 'application/json' },
   })
-  if (!res.ok) throw new Error(`Xero GET ${url} failed (${res.status}): ${(await res.text()).slice(0, 200)}`)
+  if (res.status === 429) throw new XeroRateLimitError(retryAfterSeconds(res))
+  if (!res.ok) throw new XeroHttpError(res.status, `Xero GET ${url} failed (${res.status}): ${(await res.text()).slice(0, 200)}`)
   return res.json()
 }
 
@@ -99,8 +166,11 @@ export async function fetchXeroEmployeeCalendarId(token: string, tenantId: strin
   try {
     const body = await xeroApiGet(`https://api.xero.com/payroll.xro/1.0/Employees/${employeeId}`, token, tenantId)
     return body?.Employees?.[0]?.PayrollCalendarID ?? null
-  } catch {
-    return null
+  } catch (e) {
+    // Only "not allowed to read it" means "no calendar known". A rate limit, a
+    // 5xx or a timeout must not: the timesheet would go out for the wrong period.
+    if (isXeroScopeError(e)) return null
+    throw e
   }
 }
 
@@ -116,6 +186,19 @@ export async function fetchXeroEarningsRates(token: string, tenantId: string): P
 }
 
 export interface XeroLeaveType { id: string; name: string; isPaidLeave: boolean; categoryCode: string | null }
+
+/** Earnings rates and leave types in one request (both live on PayItems). */
+export async function fetchXeroPayItems(token: string, tenantId: string): Promise<{ rates: XeroEarningsRate[]; leaveTypes: XeroLeaveType[] }> {
+  const body = await xeroApiGet('https://api.xero.com/payroll.xro/1.0/PayItems', token, tenantId)
+  return {
+    rates: (body?.PayItems?.EarningsRates ?? []).map((r: any) => ({
+      id: r.EarningsRateID, name: r.Name, earningsType: r.EarningsType ?? null, rateType: r.RateType ?? null,
+    })),
+    leaveTypes: (body?.PayItems?.LeaveTypes ?? []).map((l: any) => ({
+      id: l.LeaveTypeID, name: l.Name, isPaidLeave: l.IsPaidLeave !== false, categoryCode: l.LeaveCategoryCode ?? null,
+    })),
+  }
+}
 
 /** Read the org's leave types (payroll.settings.read), for mapping leave. */
 export async function fetchXeroLeaveTypes(token: string, tenantId: string): Promise<XeroLeaveType[]> {
@@ -144,12 +227,15 @@ export function matchLeaveTypeId(leaveType: string, types: XeroLeaveType[]): str
   }
 }
 
+/** What a POST to Xero came back with. `retryAfter` (seconds) is set on a 429. */
+export interface XeroPostResult { ok: boolean; status: number; body: any; retryAfter?: number }
+
 /** POST a leave application to Xero (payroll.employees write scope). */
 export async function postXeroLeave(
   token: string,
   tenantId: string,
   input: { employeeId: string; leaveTypeId: string; title: string; startDate: string; endDate: string },
-): Promise<{ ok: boolean; status: number; body: any }> {
+): Promise<XeroPostResult> {
   const payload = [
     {
       EmployeeID: input.employeeId,
@@ -159,7 +245,7 @@ export async function postXeroLeave(
       EndDate: input.endDate,
     },
   ]
-  const res = await fetch('https://api.xero.com/payroll.xro/1.0/LeaveApplications', {
+  const res = await xeroFetch('https://api.xero.com/payroll.xro/1.0/LeaveApplications', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -172,7 +258,7 @@ export async function postXeroLeave(
   const text = await res.text()
   let body: any = text
   try { body = JSON.parse(text) } catch { /* keep text */ }
-  return { ok: res.ok, status: res.status, body }
+  return { ok: res.ok, status: res.status, body, retryAfter: res.status === 429 ? retryAfterSeconds(res) : undefined }
 }
 
 export interface XeroTrackingOption { id: string; name: string }
@@ -203,17 +289,16 @@ const activeOptions = (cat: any): XeroTrackingOption[] =>
  * which the push route uses only when Xero asks for a TrackingItemID.
  */
 export async function fetchTimesheetTracking(token: string, tenantId: string): Promise<XeroTimesheetTracking> {
-  let payrollCategoryId: string | null = null
-  try {
-    const s = await xeroApiGet('https://api.xero.com/payroll.xro/1.0/Settings', token, tenantId)
-    payrollCategoryId = s?.Settings?.TrackingCategories?.TimesheetCategories?.TrackingCategoryID ?? null
-  } catch { /* payroll.settings.read missing — fall through */ }
-
-  let categories: any[] = []
-  try {
-    const acct = await xeroApiGet('https://api.xero.com/api.xro/2.0/TrackingCategories', token, tenantId)
-    categories = (acct?.TrackingCategories ?? []).filter((c: any) => c.Status === 'ACTIVE')
-  } catch { /* accounting.settings.read not granted — no options to offer */ }
+  // A missing scope (401 / 403) means "nothing to offer". Anything else — a
+  // rate limit, a 5xx, a timeout — must stop the push instead, or timesheets
+  // would go out without the job tracking this organisation uses.
+  const orNull = (e: unknown) => { if (isXeroScopeError(e)) return null; throw e }
+  const [s, acct] = await Promise.all([
+    xeroApiGet('https://api.xero.com/payroll.xro/1.0/Settings', token, tenantId).catch(orNull),          // payroll.settings.read
+    xeroApiGet('https://api.xero.com/api.xro/2.0/TrackingCategories', token, tenantId).catch(orNull),    // accounting.settings.read
+  ])
+  const payrollCategoryId: string | null = s?.Settings?.TrackingCategories?.TimesheetCategories?.TrackingCategoryID ?? null
+  const categories: any[] = (acct?.TrackingCategories ?? []).filter((c: any) => c.Status === 'ACTIVE')
 
   const fallbackOptions = activeOptions(categories[0])
   const payrollCat = payrollCategoryId ? categories.find((c) => c.TrackingCategoryID === payrollCategoryId) : null
@@ -356,7 +441,7 @@ export async function postXeroTimesheet(
   token: string,
   tenantId: string,
   input: { employeeId: string; startDate: string; endDate: string; lines: XeroTimesheetLine[]; timesheetId?: string | null },
-): Promise<{ ok: boolean; status: number; body: any }> {
+): Promise<XeroPostResult> {
   // Xero AU Timesheets expects a JSON ARRAY at the top level, not an object.
   const payload = [
     {
@@ -378,7 +463,7 @@ export async function postXeroTimesheet(
       })),
     },
   ]
-  const res = await fetch('https://api.xero.com/payroll.xro/1.0/Timesheets', {
+  const res = await xeroFetch('https://api.xero.com/payroll.xro/1.0/Timesheets', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -391,7 +476,7 @@ export async function postXeroTimesheet(
   const text = await res.text()
   let body: any = text
   try { body = JSON.parse(text) } catch { /* keep text */ }
-  return { ok: res.ok, status: res.status, body }
+  return { ok: res.ok, status: res.status, body, retryAfter: res.status === 429 ? retryAfterSeconds(res) : undefined }
 }
 
 export interface XeroExistingTimesheet {
@@ -424,21 +509,44 @@ export async function fetchXeroTimesheets(token: string, tenantId: string, emplo
     try {
       rows = await pageOf(page, filtered)
     } catch (e) {
-      if (!filtered || page > 1) throw e
+      // A rate limit is not "Xero refuses the filter": paging through
+      // everything instead would only make it worse.
+      if (isXeroRateLimit(e) || !filtered || page > 1) throw e
       filtered = false
       rows = await pageOf(page, false)
     }
     for (const t of rows) {
       if (t.EmployeeID !== employeeId) continue
-      out.push({
-        id: t.TimesheetID,
-        employeeId: t.EmployeeID,
-        startDate: parseXeroDate(t.StartDate) ?? '',
-        endDate: parseXeroDate(t.EndDate) ?? '',
-        status: String(t.Status ?? '').toUpperCase(),
-        hours: Number(t.Hours ?? 0),
-      })
+      out.push(toExistingTimesheet(t))
     }
+    if (rows.length < 100) break
+  }
+  return out
+}
+
+const toExistingTimesheet = (t: any): XeroExistingTimesheet => ({
+  id: t.TimesheetID,
+  employeeId: t.EmployeeID,
+  startDate: parseXeroDate(t.StartDate) ?? '',
+  endDate: parseXeroDate(t.EndDate) ?? '',
+  status: String(t.Status ?? '').toUpperCase(),
+  hours: Number(t.Hours ?? 0),
+})
+
+/**
+ * Every timesheet in the organisation that starts on or after `since`
+ * (YYYY-MM-DD), for all employees: one request per 100 rows. The push used to
+ * ask Xero once per employee instead, which cost a round trip (about half a
+ * second) for each person on the run.
+ */
+export async function fetchXeroTimesheetsSince(token: string, tenantId: string, since: string): Promise<XeroExistingTimesheet[]> {
+  const [y, m, d] = since.split('-')
+  const where = encodeURIComponent(`StartDate >= DateTime(${y}, ${m}, ${d})`)
+  const out: XeroExistingTimesheet[] = []
+  for (let page = 1; page <= 20; page++) {
+    const body = await xeroApiGet(`https://api.xero.com/payroll.xro/1.0/Timesheets?page=${page}&where=${where}`, token, tenantId)
+    const rows = (body?.Timesheets ?? []) as any[]
+    for (const t of rows) out.push(toExistingTimesheet(t))
     if (rows.length < 100) break
   }
   return out
@@ -496,25 +604,37 @@ export interface XeroOrgConnection { app: XeroApp; tenantId: string; tenantName:
 
 /** Every organisation authorised on any configured Xero app, with a fresh token for it. */
 export async function listXeroConnections(apps: XeroApp[] = xeroApps()): Promise<XeroOrgConnection[]> {
-  const out: XeroOrgConnection[] = []
-  for (const app of apps) {
+  // All apps at once: each costs a token request plus a connections request.
+  const perApp = await Promise.all(apps.map(async (app): Promise<XeroOrgConnection[]> => {
     try {
       const { access_token } = await getCustomConnectionToken(app)
       const conns = await fetchXeroConnections(access_token)
-      for (const c of conns) out.push({ app, tenantId: c.tenantId, tenantName: c.tenantName, token: access_token })
+      return conns.map((c) => ({ app, tenantId: c.tenantId, tenantName: c.tenantName, token: access_token }))
     } catch (e) {
       console.warn(`[xero] app ${app.key} unavailable:`, e instanceof Error ? e.message : e)
+      return []
     }
-  }
-  return out
+  }))
+  return perApp.flat()
 }
 
 /**
+ * Tokens last about 30 minutes. Keeping one for 10 lets the short requests of
+ * one push (see lib/xero-push.ts) skip the token round trips. Cleared on a 401.
+ */
+const TOKEN_CACHE_MS = 10 * 60_000
+const tokenCache = new Map<string, { token: string; until: number }>()
+
+/**
  * A valid access token for the given organisation, from whichever Xero app is
- * authorised on it. Tokens last ~30 min; fetching per operation is fine.
+ * authorised on it. Tokens last ~30 min; one is reused for up to 10.
  */
 export async function getValidXeroToken(tenantId: string): Promise<string> {
+  const cached = tokenCache.get(tenantId)
+  if (cached && cached.until > Date.now()) return cached.token
   const conns = await listXeroConnections()
+  // First app wins when two apps are authorised on one organisation, the same one `find` returns below.
+  for (const c of [...conns].reverse()) tokenCache.set(c.tenantId, { token: c.token, until: Date.now() + TOKEN_CACHE_MS })
   const hit = conns.find((c) => c.tenantId === tenantId)
   if (hit) return hit.token
   const available = conns.map((c) => c.tenantName).join(', ') || 'none'

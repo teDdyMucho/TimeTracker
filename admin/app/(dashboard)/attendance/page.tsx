@@ -1,3 +1,4 @@
+import ScrollX from '@/components/scroll-x'
 import { createAdminClient } from '@/lib/server'
 import { Card, PageHeader } from '@/components/ui'
 import { CheckCircle2, XCircle } from 'lucide-react'
@@ -221,7 +222,7 @@ export default async function AttendancePage({
             {date ? `No attendance on ${formatDate(date)}.` : 'No attendance records yet.'}
           </p>
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollX>
             <table className="w-full text-sm min-w-[1080px]">
               <thead>
                 <tr className="text-left border-b border-slate-200">
@@ -425,7 +426,7 @@ export default async function AttendancePage({
                 })}
               </tbody>
             </table>
-          </div>
+          </ScrollX>
         )}
       </Card>
     </div>

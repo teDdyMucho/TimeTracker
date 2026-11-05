@@ -7,6 +7,7 @@ export interface ProjectFormValues {
   name?: string
   client?: string | null
   code?: string | null
+  address?: string | null
   business_entity_id?: string
   budget_hours?: number | null
   budget_labour_cost?: number | null
@@ -34,6 +35,7 @@ export default function ProjectFields({
   return (
     <>
       <Input label="Project name" name="name" required placeholder="Brisbane Renovation" defaultValue={values.name ?? ''} disabled={pending} />
+      <Input label="Site address" name="address" placeholder="Optional — used to spot duplicates" defaultValue={values.address ?? ''} disabled={pending} />
       <div className="grid grid-cols-2 gap-3">
         <Input label="Client / builder" name="client" placeholder="Optional" defaultValue={values.client ?? ''} disabled={pending} />
         <Input label="Code" name="code" placeholder="Optional" defaultValue={values.code ?? ''} disabled={pending} />

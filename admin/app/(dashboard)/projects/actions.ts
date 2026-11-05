@@ -32,6 +32,7 @@ function readProjectFields(formData: FormData): { fields: Record<string, unknown
       name,
       client: (formData.get('client') as string | null)?.trim() || null,
       code: (formData.get('code') as string | null)?.trim() || null,
+      address: (formData.get('address') as string | null)?.trim() || null,
       business_entity_id: formData.get('business_entity_id') as string,
       budget_hours: budgetHours,
       start_date: start,
@@ -93,7 +94,12 @@ export async function updateProjectAction(
   return null
 }
 
-export async function toggleProjectStatusAction(formData: FormData): Promise<void> {
+/**
+ * Archive or restore a project. Returns a message when the database refuses:
+ * restoring is refused when another active project of the same company already
+ * has that name (0038), and the office needs to be told why nothing happened.
+ */
+export async function toggleProjectStatusAction(formData: FormData): Promise<string | null> {
   const id = formData.get('id') as string
   const current = formData.get('current_status') as string
   const adminClient = createAdminClient()
@@ -103,6 +109,12 @@ export async function toggleProjectStatusAction(formData: FormData): Promise<voi
     .from('projects')
     .update({ status: current === 'active' ? 'archived' : 'active' })
     .eq('id', id)
-  if (error) console.error('[toggleProjectStatus]', error.message)
+  if (error) {
+    console.error('[toggleProjectStatus]', error.message)
+    return error.code === '23505'
+      ? `${error.message} Rename one of the two, or keep this one archived.`
+      : `Could not ${current === 'active' ? 'archive' : 'restore'} the project: ${error.message}`
+  }
   revalidatePath('/projects')
+  return null
 }

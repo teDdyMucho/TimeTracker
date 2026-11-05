@@ -17,11 +17,12 @@ import {
   fetchSessionOvertimeRequest,
   fetchMyApprovals,
   requestOvertimeForSession,
+  fetchNotificationSettings,
   type HomeSummary,
 } from '@/lib/queries';
 import { friendlyDate } from '@/lib/date';
 import { formatHours } from '@/lib/format';
-import { cancelClockOutReminder, syncClockInReminders } from '@/lib/notify';
+import { applyReminderPolicy, cancelClockOutReminder, scheduleDailyTimesheetReminder, syncClockInReminders } from '@/lib/notify';
 import { clockOutMessage, workedLabel } from '@/lib/clock-feedback';
 import { cacheActiveSession, clearFailed, flushQueue, readCachedSession, readFailed, readQueue, queueClockOut } from '@/lib/offline';
 import { describeQueue, isLocalId, isNetworkError, resolveShownSession, type FailedOp } from '@/lib/offline-core';
@@ -191,9 +192,28 @@ export default function Home() {
   // Keep the 6:50 / 7:10 morning clock-in reminders armed for the next two
   // weeks (weekdays only). Cheap and idempotent, so it runs on every open.
   // Skipped when the worker has turned notifications off, or while the
-  // profile hasn't loaded yet (we don't know their preference).
+  // profile hasn't loaded yet (we don't know their preference). The office's
+  // switches (dashboard Settings → Notifications, 0038) are applied first:
+  // anything switched off there is cancelled on this phone, and anything
+  // switched back on is armed again (the 5 pm "log your hours" reminder too,
+  // which used to be armed only from the Settings screen). Read again each
+  // time the app comes back to the front, so a change in the dashboard reaches
+  // a phone that was only in the background.
   useEffect(() => {
-    if (profile && profile.notifications_enabled !== false) void syncClockInReminders();
+    if (!profile || profile.notifications_enabled === false) return;
+    let cancelled = false;
+    const apply = async () => {
+      const policy = await fetchNotificationSettings();
+      if (cancelled) return;
+      await applyReminderPolicy(policy);
+      if (policy.clock_in_reminders) await syncClockInReminders();
+      if (policy.end_of_day_missing) await scheduleDailyTimesheetReminder();
+    };
+    apply().catch((e) => console.warn('[home] reminder policy', e));
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') apply().catch((e) => console.warn('[home] reminder policy', e));
+    });
+    return () => { cancelled = true; sub.remove(); };
   }, [profile]);
 
   useEffect(() => {

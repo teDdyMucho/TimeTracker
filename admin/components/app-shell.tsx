@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import { usePathname } from 'next/navigation'
 import { Menu } from 'lucide-react'
 import Sidebar from './sidebar'
+import type { SidebarMode } from '@/lib/sidebar-mode'
 
 interface Props {
   pendingOvertimeCount: number
@@ -11,10 +12,12 @@ interface Props {
   userName: string
   userEmail: string
   role?: 'admin' | 'supervisor'
+  /** Sidebar width saved in the cookie (see lib/sidebar-mode.ts). */
+  sidebarMode?: SidebarMode
   children: React.ReactNode
 }
 
-export default function AppShell({ pendingOvertimeCount, unreadMessages, pendingLeaveCount, userName, userEmail, role = 'admin', children }: Props) {
+export default function AppShell({ pendingOvertimeCount, unreadMessages, pendingLeaveCount, userName, userEmail, role = 'admin', sidebarMode = 'auto', children }: Props) {
   const [open, setOpen] = useState(false)
   const pathname = usePathname()
 
@@ -32,9 +35,12 @@ export default function AppShell({ pendingOvertimeCount, unreadMessages, pending
         onClick={() => setOpen(false)}
       />
 
-      {/* Sidebar — static on large screens, slide-in drawer on small */}
+      {/* Sidebar — static on large screens, slide-in drawer on small. On large
+          screens it sits above the page (z-30, below the z-50 dialogs): when it
+          is collapsed to icons its Log out menu opens out over the page, and
+          would otherwise be painted under the tables there. */}
       <div
-        className={`fixed inset-y-0 left-0 z-50 shrink-0 transition-transform duration-300 lg:static lg:z-auto lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 shrink-0 transition-transform duration-300 lg:static lg:z-30 lg:translate-x-0 ${
           open ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -45,6 +51,7 @@ export default function AppShell({ pendingOvertimeCount, unreadMessages, pending
           userName={userName}
           userEmail={userEmail}
           role={role}
+          initialMode={sidebarMode}
         />
       </div>
 

@@ -1,3 +1,4 @@
+import ScrollX from '@/components/scroll-x'
 import { createAdminClient } from '@/lib/server'
 import { Card } from '@/components/ui'
 import { formatHours } from '@/lib/format'
@@ -63,7 +64,7 @@ export default async function ProjectTotals({
           No timesheet hours in this range for the selected scope.
         </p>
       ) : (
-        <div className="overflow-x-auto">
+        <ScrollX>
           <table className="w-full text-sm min-w-[520px]">
             <thead>
               <tr className="text-left border-b border-slate-100">
@@ -93,7 +94,7 @@ export default async function ProjectTotals({
               </tr>
             </tfoot>
           </table>
-        </div>
+        </ScrollX>
       )}
     </Card>
   )

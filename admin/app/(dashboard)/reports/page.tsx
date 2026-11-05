@@ -1,3 +1,4 @@
+import ScrollX from '@/components/scroll-x'
 import { createClient, createAdminClient } from '@/lib/server'
 import { Card, PageHeader, Badge } from '@/components/ui'
 import { Download } from 'lucide-react'
@@ -162,7 +163,7 @@ export default async function ReportsPage({
         {cost.byProject.length === 0 ? (
           <p className="text-muted text-sm">No approved hours for this period.</p>
         ) : (
-          <div className="overflow-x-auto"><table className="w-full text-sm min-w-[860px]">
+          <ScrollX><table className="w-full text-sm min-w-[860px]">
             <thead>
               <tr className="text-left border-b border-slate-100">
                 <Th>Project</Th><Th right>Hours</Th><Th right>Budget hrs</Th><Th right>Overtime</Th><Th right>OT cost</Th><Th right>Labour cost</Th><Th right>Budget</Th><Th right>Variance</Th>
@@ -201,7 +202,7 @@ export default async function ReportsPage({
                 <td /><td />
               </tr>
             </tbody>
-          </table></div>
+          </table></ScrollX>
         )}
       </Card>
 
@@ -212,7 +213,7 @@ export default async function ReportsPage({
           {cost.byEmployee.length === 0 ? (
             <p className="text-muted text-sm">No data for this period.</p>
           ) : (
-            <div className="overflow-x-auto"><table className="w-full text-sm min-w-[520px]">
+            <ScrollX><table className="w-full text-sm min-w-[520px]">
               <thead>
                 <tr className="text-left border-b border-slate-100">
                   <Th>Employee</Th><Th right>Hours</Th><Th right>Overtime</Th><Th right>Cost</Th>
@@ -231,7 +232,7 @@ export default async function ReportsPage({
                   </tr>
                 ))}
               </tbody>
-            </table></div>
+            </table></ScrollX>
           )}
         </Card>
 
@@ -308,7 +309,7 @@ export default async function ReportsPage({
         {cost.byProjectEmployee.length === 0 ? (
           <p className="text-muted text-sm">No approved hours for this period.</p>
         ) : (
-          <div className="overflow-x-auto"><table className="w-full text-sm min-w-[820px]">
+          <ScrollX><table className="w-full text-sm min-w-[820px]">
             <thead>
               <tr className="text-left border-b border-slate-100">
                 <Th>Project</Th><Th>Employee</Th><Th>Company</Th><Th right>Regular</Th><Th right>Overtime</Th><Th right>OT awaiting approval</Th><Th right>Total (paid)</Th>
@@ -334,7 +335,7 @@ export default async function ReportsPage({
                 <td className="pt-3 text-right tabular-nums">{formatHours(cost.byProjectEmployee.reduce((s, p) => s + p.paidHours, 0))}</td>
               </tr>
             </tbody>
-          </table></div>
+          </table></ScrollX>
         )}
       </Card>
 
@@ -349,7 +350,7 @@ export default async function ReportsPage({
         {approvedOt.length === 0 ? (
           <p className="text-muted text-sm">No approved overtime in this period.</p>
         ) : (
-          <div className="overflow-x-auto"><table className="w-full text-sm min-w-[820px]">
+          <ScrollX><table className="w-full text-sm min-w-[820px]">
             <thead>
               <tr className="text-left border-b border-slate-100">
                 <Th>Employee</Th><Th>Date</Th><Th>Company</Th><Th>Project</Th><Th right>Hours paid</Th><Th right>Approved OT</Th><Th>Approved by</Th><Th>When</Th>
@@ -374,7 +375,7 @@ export default async function ReportsPage({
                 <td colSpan={2} />
               </tr>
             </tbody>
-          </table></div>
+          </table></ScrollX>
         )}
       </Card>
 
@@ -389,7 +390,7 @@ export default async function ReportsPage({
         {overtimeDays.length === 0 ? (
           <p className="text-muted text-sm">No overtime in this period.</p>
         ) : (
-          <div className="overflow-x-auto"><table className="w-full text-sm min-w-[900px]">
+          <ScrollX><table className="w-full text-sm min-w-[900px]">
             <thead>
               <tr className="text-left border-b border-slate-100">
                 <Th>Employee</Th><Th>Date</Th><Th>Project</Th><Th right>Day hours</Th>
@@ -422,7 +423,7 @@ export default async function ReportsPage({
                 <td className="pt-3 text-right tabular-nums">{money(cost.overtimeCost)}</td>
               </tr>
             </tbody>
-          </table></div>
+          </table></ScrollX>
         )}
         <p className="text-xs text-muted mt-3">
           Weekday hours over 7.6 are overtime. They are paid at the overtime rates only once the approver has approved the

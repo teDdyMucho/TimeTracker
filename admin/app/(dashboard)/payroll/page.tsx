@@ -1,3 +1,4 @@
+import ScrollX from '@/components/scroll-x'
 import Link from 'next/link'
 import { createClient, createAdminClient } from '@/lib/server'
 import { Card, PageHeader, Badge } from '@/components/ui'
@@ -91,7 +92,7 @@ export default async function PayrollPage({
       </Card>
     ) : (
       <Card>
-        <div className="overflow-x-auto"><table className="w-full text-sm min-w-[760px]">
+        <ScrollX><table className="w-full text-sm min-w-[760px]">
           <thead>
             <tr className="text-left border-b border-slate-100">
               {['Entity', 'Period', 'Employees', 'Total Hours', 'Gross Pay', 'Status', 'Xero', 'Actions'].map((h) => (
@@ -234,7 +235,7 @@ export default async function PayrollPage({
               )
             })}
           </tbody>
-        </table></div>
+        </table></ScrollX>
       </Card>
     )
 

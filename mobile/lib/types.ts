@@ -66,7 +66,11 @@ export interface Project {
   id: string;
   name: string;
   client: string | null;
+  /** Site address (0038); used by the app's duplicate check when a worker adds a project. */
+  address?: string | null;
   business_entity_id: string;
+  /** Only present on lists that include archived projects (the duplicate check). */
+  status?: 'active' | 'archived';
 }
 
 export interface Timesheet {

@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from './supabase';
 import { isNetworkError } from './offline-core';
+import { normalizeNotificationSettings, type NotificationSettings } from './notification-policy';
 import type { BusinessEntity, ClockSession, MyOvertimeRequest, OvertimeApproval, OvertimeApprover, Profile, Project, Timesheet, TimesheetLine, WorkLocation } from './types';
 import { startOfWeek, todayISO } from './date';
 
@@ -72,7 +73,7 @@ export async function fetchProjectsCached(businessEntityId: string): Promise<Cac
   try {
     const { data, error } = await supabase
       .from('projects')
-      .select('id, name, client, business_entity_id')
+      .select('id, name, client, address, business_entity_id')
       .eq('business_entity_id', businessEntityId)
       .eq('status', 'active')
       .order('name');
@@ -648,3 +649,107 @@ export async function switchProject(input: SwitchProjectInput): Promise<void> {
   });
 }
 
+
+// ── Admin notification switches (0038) ───────────────────────────────────────
+const NOTIF_SETTINGS_CACHE_KEY = 'timevera.notificationSettings';
+
+/**
+ * The office's notification switches (dashboard Settings → Notifications).
+ * Cached on the phone; with no connection the last copy is used, and with no
+ * copy at all the defaults apply.
+ */
+export async function fetchNotificationSettings(): Promise<NotificationSettings> {
+  try {
+    const { data, error } = await supabase.from('settings').select('value').eq('key', 'notifications').maybeSingle();
+    if (error) throw error;
+    const s = normalizeNotificationSettings(data?.value);
+    void cacheSet(NOTIF_SETTINGS_CACHE_KEY, s);
+    return s;
+  } catch (e) {
+    console.warn('[queries] fetchNotificationSettings', e instanceof Error ? e.message : e);
+    return readCachedNotificationSettings();
+  }
+}
+
+/** The last copy of the switches this phone saw (defaults if none) — no network, for the offline paths. */
+export async function readCachedNotificationSettings(): Promise<NotificationSettings> {
+  const cached = await cacheGet<NotificationSettings>(NOTIF_SETTINGS_CACHE_KEY);
+  return normalizeNotificationSettings(cached);
+}
+
+// ── Projects added from the app (0038) ───────────────────────────────────────
+
+/**
+ * Every project of a company, archived ones included, for the duplicate check
+ * when a worker adds a project. Needs a connection; the caller falls back to
+ * the active list it already has.
+ */
+export async function fetchProjectsForMatching(businessEntityId: string): Promise<Project[]> {
+  const { data, error } = await supabase
+    .from('projects')
+    .select('id, name, client, address, business_entity_id, status')
+    .eq('business_entity_id', businessEntityId)
+    .order('name');
+  if (error) throw error;
+  return (data ?? []) as Project[];
+}
+
+export interface CreateProjectInput {
+  userId: string;
+  businessEntityId: string;
+  name: string;
+  address?: string | null;
+  client?: string | null;
+}
+
+/**
+ * Add a project from the phone. RLS allows it for a company in the worker's
+ * business_access; the database refuses an exact duplicate of an active
+ * project (same name ignoring case and punctuation) and tells the office.
+ * The new project is added to this phone's cached list so it is still there
+ * with no signal.
+ */
+export async function createProjectFromApp(input: CreateProjectInput): Promise<Project> {
+  const name = input.name.trim().replace(/\s+/g, ' ');
+  if (name.length < 2) throw new Error('Enter the project name.');
+  // The request is given 20 seconds. Without a limit a dropped signal leaves
+  // the sheet on "Adding…" until the phone itself gives up.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  let data: unknown = null;
+  let error: { code?: string; message: string } | null = null;
+  try {
+    ({ data, error } = await supabase
+      .from('projects')
+      .insert({
+        name,
+        address: input.address?.trim() || null,
+        client: input.client?.trim() || null,
+        business_entity_id: input.businessEntityId,
+        status: 'active',
+        source: 'app',
+        created_by: input.userId,
+      })
+      .select('id, name, client, address, business_entity_id')
+      .abortSignal(controller.signal)
+      .single());
+  } finally {
+    clearTimeout(timer);
+  }
+  if (error) {
+    if (controller.signal.aborted) {
+      throw new Error('That is taking too long. Check your signal and try again. If the project was added after all, it will be in the list.');
+    }
+    // 23505 = it already exists; P0001 = the database's own refusal (name too
+    // short or too long, too many added today). Both come with words meant for the worker.
+    if (error.code === '23505' || error.code === 'P0001') throw new Error(error.message);
+    if (error.code === '42501') throw new Error("You don't have access to add projects for this company. Ask the office to add it.");
+    throw error;
+  }
+  const project = data as Project;
+  const cached = await cacheGet<Project[]>(projectsCacheKey(input.businessEntityId));
+  if (cached && !cached.some((p) => p.id === project.id)) {
+    void cacheSet(projectsCacheKey(input.businessEntityId), [...cached, project].sort((a, b) => a.name.localeCompare(b.name)));
+  }
+  return project;
+}

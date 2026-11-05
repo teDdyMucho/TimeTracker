@@ -1,3 +1,4 @@
+import ScrollX from '@/components/scroll-x'
 import { createAdminClient } from '@/lib/server'
 import { Card, PageHeader } from '@/components/ui'
 import { Trash2 } from 'lucide-react'
@@ -70,7 +71,7 @@ export default async function HolidaysPage({
             holiday hours will be paid at ordinary / weekend rates.
           </p>
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollX>
             <table className="w-full text-sm min-w-[560px]">
               <thead>
                 <tr className="text-left border-b border-slate-100">
@@ -102,7 +103,7 @@ export default async function HolidaysPage({
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollX>
         )}
       </Card>
 

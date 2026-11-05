@@ -1,4 +1,5 @@
 ﻿'use client'
+import ScrollX from '@/components/scroll-x'
 import { useMemo, useState } from 'react'
 import { Button, Badge, Card, PageHeader } from '@/components/ui'
 import Dropdown from '@/components/dropdown'
@@ -89,7 +90,7 @@ export default function EmployeesClient({ entities, profiles, entityMap, activeC
             No employees yet. Use "Invite employee" to add one.
           </p>
         ) : (
-          <div className="overflow-x-auto"><table className="w-full text-sm min-w-[820px]">
+          <ScrollX><table className="w-full text-sm min-w-[820px]">
             <thead>
               <tr className="text-left border-b border-slate-100">
                 <th className="pb-3 pr-4 font-medium text-muted whitespace-nowrap">Name</th>
@@ -218,7 +219,7 @@ export default function EmployeesClient({ entities, profiles, entityMap, activeC
                 </tr>
               )}
             </tbody>
-          </table></div>
+          </table></ScrollX>
         )}
       </Card>
     </div>

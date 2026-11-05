@@ -2,8 +2,9 @@ import Link from 'next/link'
 import { createClient, createAdminClient } from '@/lib/server'
 import { Card, PageHeader } from '@/components/ui'
 import { normalizePayCycle, periodContaining, lastCompletedPeriod } from '@/lib/pay-cycle'
-import { PayCycleForm, LabourAlertForm, AutoPayRunForm } from './settings-forms'
+import { PayCycleForm, LabourAlertForm, AutoPayRunForm, NotificationsForm } from './settings-forms'
 import SecurityCard, { type FactorView } from './security-card'
+import { normalizeNotificationSettings } from '@/lib/notification-settings'
 import { ArrowRight } from 'lucide-react'
 
 export const dynamic = 'force-dynamic'
@@ -43,6 +44,7 @@ export default async function SettingsPage({
   const alert = normalizeLabourAlert(byKey.labour_cost_alert)
   const autoPayRun = (byKey.auto_pay_run as any)?.enabled !== false
   const requireAdmin2fa = (byKey.security as any)?.requireAdmin2fa === true
+  const notifications = normalizeNotificationSettings(byKey.notifications)
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' })
   const currentPeriod = periodContaining(cycle, today)
   const lastPeriod = lastCompletedPeriod(cycle, today)
@@ -79,6 +81,12 @@ export default async function SettingsPage({
           <h2 className="font-bold text-ink mb-1">Security</h2>
           <p className="text-xs text-muted mb-5">Two-factor authentication for admin sign-in. Pay rates, payroll and labour costs are only ever readable by admins.</p>
           <SecurityCard factors={factors} requireAdmin2fa={requireAdmin2fa} setupRequested={sp.setup2fa === '1'} />
+        </Card>
+
+        <Card className="h-full flex flex-col lg:col-span-2">
+          <h2 className="font-bold text-ink mb-1">Notifications</h2>
+          <p className="text-xs text-muted mb-5">Choose which notifications go out. Unticked ones are not sent to anyone, on the phone or in the dashboard.</p>
+          <NotificationsForm settings={notifications} />
         </Card>
 
         <Card className="h-full flex flex-col">

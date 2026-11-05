@@ -254,3 +254,24 @@ export async function cancelAllClockInReminders(): Promise<void> {
     console.warn('[notify] cancel all clock-in reminders failed', e);
   }
 }
+
+// ── Admin-controlled switches (dashboard Settings → Notifications, 0038) ─────
+//
+// The office can turn each reminder off for everyone. The server gates its own
+// pushes; for the reminders this phone schedules itself we read the same
+// settings row and drop whatever is now off. Called on every app open and
+// whenever notifications are switched on, so a change in the dashboard reaches
+// the phone the next time the app is opened.
+
+export interface ReminderPolicy {
+  clock_in_reminders: boolean;
+  clock_out_reminder: boolean;
+  end_of_day_missing: boolean;
+}
+
+/** Cancel every local reminder whose switch is off. Safe to call often. */
+export async function applyReminderPolicy(policy: ReminderPolicy): Promise<void> {
+  if (!policy.clock_in_reminders) await cancelAllClockInReminders();
+  if (!policy.clock_out_reminder) await cancelClockOutReminder();
+  if (!policy.end_of_day_missing) await cancelDailyTimesheetReminder();
+}

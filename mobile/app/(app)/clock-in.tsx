@@ -18,12 +18,15 @@ import { useAuth } from '@/store/auth';
 import {
   clockIn,
   fetchBusinessEntitiesCached,
+  fetchNotificationSettings,
   fetchProjectsCached,
   isSessionExpired,
+  readCachedNotificationSettings,
   uploadSelfie,
 } from '@/lib/queries';
 import { todayISO } from '@/lib/date';
 import { scheduleClockOutReminder, cancelTodayClockInReminders } from '@/lib/notify';
+import AddProjectSheet from '@/components/add-project-sheet';
 import { clockInMessage, filterProjects, shouldShowProjectSearch } from '@/lib/clock-feedback';
 import { probeOnline, queueClockIn, readCachedSession, readQueue } from '@/lib/offline';
 import { isNetworkError, resolveShownSession } from '@/lib/offline-core';
@@ -53,6 +56,7 @@ export default function ClockInScreen() {
   const [workLocation, setWorkLocation] = useState<WorkLocation>('site');
 
   const [projectSearch, setProjectSearch] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
 
   const [loadingEntities, setLoadingEntities] = useState(true);
   const [loadingProjects, setLoadingProjects] = useState(false);
@@ -146,6 +150,27 @@ export default function ClockInScreen() {
     setSubmitting(true);
     setError(null);
 
+    // Arm the 2:55 pm "clock out by 3:06" reminder (weekdays). Not for people
+    // with a personal auto clock-out limit or none at all (Robbie, Chris, Terry),
+    // not when the worker has muted the app, and not when the office has
+    // switched the reminder off (dashboard Settings → Notifications).
+    // With no connection the last copy of the switches on this phone is used,
+    // so the offline clock-in never waits on the network. Online, the fresh
+    // copy is given a second and a half: the worker is already clocked in at
+    // this point, and a signal that drops right now must not leave the button
+    // spinning.
+    const armClockOutReminder = async (offline = false) => {
+      if (profile.notifications_enabled === false || profile.auto_clockout_hours != null) return;
+      const fresh = offline
+        ? null
+        : await Promise.race([
+            fetchNotificationSettings(),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+          ]);
+      const policy = fresh ?? (await readCachedNotificationSettings());
+      if (policy.clock_out_reminder) await scheduleClockOutReminder(new Date().toISOString());
+    };
+
     // No connection: keep the clock-in (and the selfie) on the phone; it is
     // sent automatically when the signal is back (PRD "offline capture").
     const saveOffline = async (selfieUrl: string | null) => {
@@ -162,11 +187,7 @@ export default function ClockInScreen() {
         selfieUrl,
       });
       await cancelTodayClockInReminders();
-      // People with a personal auto clock-out threshold (Robbie, Chris: 14 h) are not
-      // subject to the 3:06 pm rule, so the "clock out by 3:06" reminder is not for them.
-      if (profile.notifications_enabled !== false && profile.auto_clockout_hours == null) {
-        await scheduleClockOutReminder(new Date().toISOString());
-      }
+      await armClockOutReminder(true);
       const projectName = projects.find((p) => p.id === projectId)?.name ?? 'your project';
       router.replace('/');
       Alert.alert(
@@ -235,12 +256,7 @@ export default function ClockInScreen() {
       }
       // Clocked in — today's morning "have you clocked in?" alerts are moot.
       await cancelTodayClockInReminders();
-      // Arm the 2:55 pm "clock out by 3:06" reminder (weekdays, unless disabled)
-      // People with a personal auto clock-out threshold (Robbie, Chris: 14 h) are not
-      // subject to the 3:06 pm rule, so the "clock out by 3:06" reminder is not for them.
-      if (profile.notifications_enabled !== false && profile.auto_clockout_hours == null) {
-        await scheduleClockOutReminder(new Date().toISOString());
-      }
+      await armClockOutReminder();
       // PRD §7 confirmation — a visible "you're on the clock" acknowledgement.
       const msg = clockInMessage(projects.find((p) => p.id === projectId)?.name);
       router.replace('/');
@@ -367,7 +383,12 @@ export default function ClockInScreen() {
           {loadingProjects ? (
             <ActivityIndicator color={BRONZE} />
           ) : projects.length === 0 ? (
-            <Text className="text-muted text-sm">No active projects. Ask an admin to create one.</Text>
+            <View className="gap-2">
+              <Text className="text-muted text-sm">No active projects for this business yet.</Text>
+              <Pressable onPress={() => setAddOpen(true)} hitSlop={6}>
+                <Text className="text-sm font-semibold" style={{ color: BRONZE }}>＋ Add a project</Text>
+              </Pressable>
+            </View>
           ) : (
             <View className="gap-2">
               {shouldShowProjectSearch(projects.length) && (
@@ -410,11 +431,14 @@ export default function ClockInScreen() {
                   <Text style={{ fontWeight: '600', color: projectId === p.id ? BRONZE : INK }}>
                     {p.name}
                   </Text>
-                  {p.client ? (
-                    <Text style={{ color: MUTED, fontSize: 13, marginTop: 2 }}>{p.client}</Text>
+                  {p.client || p.address ? (
+                    <Text style={{ color: MUTED, fontSize: 13, marginTop: 2 }}>{p.address || p.client}</Text>
                   ) : null}
                 </TouchableOpacity>
               ))}
+              <Pressable onPress={() => setAddOpen(true)} hitSlop={6} style={{ paddingVertical: 6 }}>
+                <Text className="text-sm font-semibold" style={{ color: BRONZE }}>＋ Can&rsquo;t find your project? Add it</Text>
+              </Pressable>
             </View>
           )}
         </View>
@@ -458,6 +482,23 @@ export default function ClockInScreen() {
           onPress={onClockIn}
         />
       </View>
+
+      {businessId && profile ? (
+        <AddProjectSheet
+          visible={addOpen}
+          onClose={() => setAddOpen(false)}
+          businessEntityId={businessId}
+          businessName={entities.find((e) => e.id === businessId)?.name}
+          projects={projects}
+          userId={profile.id}
+          onUseExisting={(p) => { setProjectSearch(''); setProjectId(p.id); }}
+          onCreated={(p) => {
+            setProjects((cur) => [...cur.filter((x) => x.id !== p.id), p].sort((a, b) => a.name.localeCompare(b.name)));
+            setProjectSearch('');
+            setProjectId(p.id);
+          }}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }

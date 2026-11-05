@@ -1,5 +1,7 @@
+import { cookies } from 'next/headers'
 import { createClient } from '@/lib/server'
 import AppShell from '@/components/app-shell'
+import { SIDEBAR_COOKIE, parseSidebarMode } from '@/lib/sidebar-mode'
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const supabase = await createClient()
@@ -20,6 +22,10 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   const role: 'admin' | 'supervisor' = profile?.role === 'supervisor' && !profile?.portal_admin ? 'supervisor' : 'admin'
 
+  // The sidebar width the person chose with the Collapse / Expand button, so
+  // the page arrives in that shape instead of jumping after it loads.
+  const sidebarMode = parseSidebarMode((await cookies()).get(SIDEBAR_COOKIE)?.value)
+
   return (
     <AppShell
       pendingOvertimeCount={count ?? 0}
@@ -28,6 +34,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
       userName={profile?.name ?? (role === 'supervisor' ? 'Supervisor' : 'Admin')}
       userEmail={user?.email ?? ''}
       role={role}
+      sidebarMode={sidebarMode}
     >
       {children}
     </AppShell>

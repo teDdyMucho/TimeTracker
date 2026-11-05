@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Button, Chip, Label } from '@/components/ui';
+import AddProjectSheet from '@/components/add-project-sheet';
 import { useAuth } from '@/store/auth';
 import {
   fetchActiveSession, fetchBusinessEntities, fetchProjects, switchProject,
@@ -27,6 +28,7 @@ export default function SwitchProject() {
   const [loading, setLoading] = useState(true);
   const [loadingProjects, setLoadingProjects] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
 
   useEffect(() => {
     if (!profile) return;
@@ -146,7 +148,7 @@ export default function SwitchProject() {
         ) : projects.length === 0 ? (
           <Text className="text-muted text-sm mt-2 mb-3">No projects available for this company.</Text>
         ) : (
-          <View className="flex-row flex-wrap mt-1.5 mb-3">
+          <View className="flex-row flex-wrap mt-1.5 mb-1">
             {projects.map((p) => (
               <Chip
                 key={p.id}
@@ -157,6 +159,11 @@ export default function SwitchProject() {
             ))}
           </View>
         )}
+        {!loadingProjects && businessId ? (
+          <Pressable onPress={() => setAddOpen(true)} hitSlop={6} className="mb-4" style={{ paddingVertical: 4 }}>
+            <Text className="text-sm font-semibold" style={{ color: '#1C1A16' }}>＋ Can&rsquo;t find your project? Add it</Text>
+          </Pressable>
+        ) : null}
 
         <Label>Work location</Label>
         <View className="flex-row flex-wrap mt-1.5 mb-4">
@@ -171,6 +178,22 @@ export default function SwitchProject() {
           onPress={doSwitch}
         />
       </ScrollView>
+
+      {businessId && profile ? (
+        <AddProjectSheet
+          visible={addOpen}
+          onClose={() => setAddOpen(false)}
+          businessEntityId={businessId}
+          businessName={entities.find((e) => e.id === businessId)?.name}
+          projects={projects}
+          userId={profile.id}
+          onUseExisting={(p) => setProjectId(p.id)}
+          onCreated={(p) => {
+            setProjects((cur) => [...cur.filter((x) => x.id !== p.id), p].sort((a, b) => a.name.localeCompare(b.name)));
+            setProjectId(p.id);
+          }}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }

@@ -3,7 +3,7 @@
  * (PRD task "Validate matching, bands and Xero pay result"). Nothing here
  * writes to Xero.
  */
-import { xeroApiGet, parseXeroDate } from '@/lib/xero'
+import { xeroApiGet, parseXeroDate, isXeroRateLimit } from '@/lib/xero'
 
 export interface XeroTimesheetLineRead { earningsRateId: string; units: number[] }
 export interface XeroTimesheetRead {
@@ -17,11 +17,28 @@ export interface XeroTimesheetRead {
 
 const PAGE = 100
 
-/** Timesheets whose period overlaps [from, to]. Paged; lines fetched per timesheet when the list omits them. */
+/**
+ * Timesheets whose period overlaps [from, to]. Paged; lines fetched per timesheet when the list omits them.
+ *
+ * Xero is asked only for timesheets starting within 95 days before `from` (the
+ * longest pay calendar is quarterly), so the read stays one page however many
+ * timesheets the organisation has built up. Paging through all of them took
+ * longer every fortnight. If Xero refuses the filter, everything is paged as before.
+ */
 export async function fetchXeroTimesheets(token: string, tenantId: string, from: string, to: string): Promise<XeroTimesheetRead[]> {
   const out: XeroTimesheetRead[] = []
+  const since = new Date(new Date(from + 'T00:00:00Z').getTime() - 95 * 86_400_000).toISOString().slice(0, 10)
+  const [y, m, d] = since.split('-')
+  let where = `&where=${encodeURIComponent(`StartDate >= DateTime(${y}, ${m}, ${d})`)}`
   for (let page = 1; page <= 20; page++) {
-    const body = await xeroApiGet(`https://api.xero.com/payroll.xro/1.0/Timesheets?page=${page}`, token, tenantId)
+    let body: any
+    try {
+      body = await xeroApiGet(`https://api.xero.com/payroll.xro/1.0/Timesheets?page=${page}${where}`, token, tenantId)
+    } catch (e) {
+      if (isXeroRateLimit(e) || !where || page > 1) throw e
+      where = ''
+      body = await xeroApiGet(`https://api.xero.com/payroll.xro/1.0/Timesheets?page=${page}`, token, tenantId)
+    }
     const list: any[] = body?.Timesheets ?? []
     for (const t of list) {
       const s = parseXeroDate(t.StartDate)

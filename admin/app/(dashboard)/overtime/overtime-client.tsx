@@ -1,4 +1,5 @@
 ﻿'use client'
+import ScrollX from '@/components/scroll-x'
 import { useEffect, useState, useTransition } from 'react'
 import { CheckCircle, XCircle } from 'lucide-react'
 import { Card, Badge } from '@/components/ui'
@@ -155,7 +156,7 @@ export default function OvertimeClient({
             Recently reviewed
           </h2>
           <Card>
-            <div className="overflow-x-auto"><table className="w-full text-sm min-w-[860px]">
+            <ScrollX><table className="w-full text-sm min-w-[860px]">
               <thead>
                 <tr className="text-left border-b border-slate-100">
                   {['Employee', 'Date', 'Project', 'Hours', 'Reason', 'Decision', 'Decided by', 'When'].map((h) => (
@@ -183,7 +184,7 @@ export default function OvertimeClient({
                   </tr>
                 ))}
               </tbody>
-            </table></div>
+            </table></ScrollX>
           </Card>
         </div>
         ) : (

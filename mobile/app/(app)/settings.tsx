@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Button, Card, Label, AppModal } from '@/components/ui';
 import { useAuth } from '@/store/auth';
 import { supabase } from '@/lib/supabase';
-import { uploadAvatar, updateMyProfile } from '@/lib/queries';
+import { uploadAvatar, updateMyProfile, fetchNotificationSettings } from '@/lib/queries';
 import {
   ensureNotifPermission,
   cancelClockOutReminder,
@@ -110,8 +110,10 @@ export default function Settings() {
           Alert.alert('Permission needed', 'Enable notifications for this app in your phone settings.');
           return;
         }
-        await scheduleDailyTimesheetReminder();
-        await syncClockInReminders();
+        // Only the reminders the office has left on (dashboard Settings → Notifications, 0038).
+        const policy = await fetchNotificationSettings();
+        if (policy.end_of_day_missing) await scheduleDailyTimesheetReminder();
+        if (policy.clock_in_reminders) await syncClockInReminders();
       } else {
         await cancelClockOutReminder();
         await cancelDailyTimesheetReminder();

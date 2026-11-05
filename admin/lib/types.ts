@@ -49,6 +49,10 @@ export interface Project {
   name: string
   client: string | null
   code: string | null
+  address: string | null
+  /** 'admin' = created in the dashboard; 'app' = added by a worker from the phone (0038). */
+  source: 'admin' | 'app'
+  created_by: string | null
   business_entity_id: string
   status: 'active' | 'inactive'
   created_at: string

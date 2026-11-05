@@ -1,3 +1,4 @@
+import ScrollX from '@/components/scroll-x'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { createAdminClient } from '@/lib/server'
@@ -67,7 +68,7 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ id:
           {(run as any).xero_sync_note && (
             <p className="text-xs mt-2 max-w-2xl leading-snug" style={{ color: (run as any).xero_sync_status === 'success' ? '#8A857C' : '#B45309' }}>
               <span className="font-semibold">
-                Xero {(run as any).xero_sync_status === 'success' ? 'synced' : (run as any).xero_sync_status === 'partial' ? 'partly sent' : 'push failed'}
+                Xero {(run as any).xero_sync_status === 'success' ? 'synced' : (run as any).xero_sync_status === 'partial' ? 'partly sent' : (run as any).xero_sync_status === 'pending' ? 'push in progress' : 'push failed'}
               </span>
               {(run as any).xero_synced_at ? ` (${new Date((run as any).xero_synced_at).toLocaleString('en-AU', { timeZone: 'Australia/Melbourne', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })})` : ''}: {(run as any).xero_sync_note}
             </p>
@@ -127,7 +128,7 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ id:
         {entries.length === 0 ? (
           <p className="text-muted text-sm py-6 text-center">No employees in this pay run.</p>
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollX>
             <table className="w-full text-sm min-w-[760px]">
               <thead>
                 <tr className="text-left border-b border-slate-200">
@@ -188,7 +189,7 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ id:
                 </tr>
               </tbody>
             </table>
-          </div>
+          </ScrollX>
         )}
       </Card>
 

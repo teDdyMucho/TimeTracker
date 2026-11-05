@@ -8,6 +8,8 @@ import {
   Briefcase,
   CalendarDays,
   ChevronDown,
+  ChevronsLeft,
+  ChevronsRight,
   Download,
   Landmark,
   LayoutGrid,
@@ -22,6 +24,7 @@ import {
 } from 'lucide-react'
 import { signOutAction } from '@/app/actions'
 import ConfirmModal from '@/components/confirm-modal'
+import { SIDEBAR_AUTO_RAIL, SIDEBAR_COOKIE, type SidebarMode } from '@/lib/sidebar-mode'
 
 const NAV = [
   { href: '/',           label: 'Dashboard',  icon: LayoutGrid },
@@ -53,6 +56,9 @@ const TEXT_FAINT  = '#71717A'
 const GREEN       = '#FFFFFF'   // accent on black sidebar — white for contrast
 const DIVIDER     = 'rgba(255,255,255,0.08)'
 
+// The sidebar is full width or an icon rail: see lib/sidebar-mode.ts for the
+// modes and the cookie, and globals.css (.sb) for the widths and what each hides.
+
 function SessionClock() {
   const [time, setTime] = useState('--:--:--')
   const [date, setDate] = useState('')
@@ -69,7 +75,7 @@ function SessionClock() {
   }, [])
 
   return (
-    <div className="mx-3 mb-3 rounded-2xl p-4" style={{ background: CARD_BG }}>
+    <div className="sb-wide mx-3 mb-3 rounded-2xl p-4" style={{ background: CARD_BG }}>
       <div className="text-[9px] font-bold tracking-[0.16em] uppercase mb-2.5" style={{ color: TEXT_FAINT }}>
         Current Session
       </div>
@@ -94,11 +100,14 @@ interface Props {
   userName: string
   userEmail: string
   role?: 'admin' | 'supervisor'
+  /** The mode saved in the cookie, read by the layout on the server. */
+  initialMode?: SidebarMode
 }
 
-export default function Sidebar({ pendingOvertimeCount, unreadMessages, pendingLeaveCount, userName, userEmail, role = 'admin' }: Props) {
+export default function Sidebar({ pendingOvertimeCount, unreadMessages, pendingLeaveCount, userName, userEmail, role = 'admin', initialMode = 'auto' }: Props) {
   const pathname = usePathname()
   const nav = role === 'supervisor' ? SUPERVISOR_NAV : NAV
+  const [mode, setMode] = useState<SidebarMode>(initialMode)
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const signOutFormRef = useRef<HTMLFormElement>(null)
@@ -119,17 +128,31 @@ export default function Sidebar({ pendingOvertimeCount, unreadMessages, pendingL
     }
   }, [])
 
+  // The button switches to the opposite of what is on screen now, and that choice is remembered.
+  const toggleWidth = () => {
+    const railNow = mode === 'collapsed' || (mode === 'auto' && window.matchMedia(SIDEBAR_AUTO_RAIL).matches)
+    const next: SidebarMode = railNow ? 'expanded' : 'collapsed'
+    setMode(next)
+    document.cookie = `${SIDEBAR_COOKIE}=${next}; path=/; max-age=31536000; samesite=lax`
+  }
+
   return (
-    <aside className="w-60 flex flex-col h-full shrink-0" style={{ background: BG }}>
+    <aside className="sb flex flex-col h-full shrink-0" data-mode={mode} style={{ background: BG }}>
 
       {/* ── Brand ─────────────────────────────────────────── */}
-      <div className="px-4 pt-5 pb-6">
+      <div className="sb-wide px-4 pt-5 pb-6">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src="/timevera-web.png?v=3"
           alt="Timevera"
           className="w-full h-auto object-contain"
         />
+      </div>
+      <div className="sb-rail justify-center pt-5 pb-6">
+        <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center overflow-hidden">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/timevera-white.png?v=1" alt="Timevera" className="w-full h-full object-contain scale-[1.15]" />
+        </div>
       </div>
 
       {/* ── Navigation ─────────────────────────────────────── */}
@@ -145,7 +168,8 @@ export default function Sidebar({ pendingOvertimeCount, unreadMessages, pendingL
             <Link
               key={href}
               href={href}
-              className="relative flex items-center justify-between px-3.5 py-3 rounded-xl text-sm font-semibold transition-all duration-150"
+              title={label}
+              className="sb-link relative flex items-center justify-between px-3.5 py-3 rounded-xl text-sm font-semibold transition-all duration-150"
               style={active ? { background: ACTIVE_BG, color: '#FFFFFF' } : { color: TEXT_OFF }}
               onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = HOVER_BG }}
               onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = 'transparent' }}
@@ -155,11 +179,11 @@ export default function Sidebar({ pendingOvertimeCount, unreadMessages, pendingL
               )}
               <span className="flex items-center gap-3">
                 <Icon size={17} className="shrink-0" strokeWidth={2} style={{ color: active ? GREEN : TEXT_FAINT }} />
-                <span>{label}</span>
+                <span className="sb-wide">{label}</span>
               </span>
               {badgeCount > 0 && (
                 <span
-                  className="text-[10px] font-bold rounded-full min-w-[20px] h-5 px-1.5 flex items-center justify-center"
+                  className="sb-badge text-[10px] font-bold rounded-full min-w-[20px] h-5 px-1.5 flex items-center justify-center"
                   style={active ? { background: '#FFFFFF', color: '#1C1A16' } : { background: 'rgba(255,255,255,0.14)', color: '#E4E4E7' }}
                 >
                   {badgeCount}
@@ -169,6 +193,28 @@ export default function Sidebar({ pendingOvertimeCount, unreadMessages, pendingL
           )
         })}
       </nav>
+
+      {/* ── Width toggle (desktop only; on a phone the sidebar is a drawer) ── */}
+      <div className="hidden lg:block px-3 pb-2">
+        <button
+          type="button"
+          onClick={toggleWidth}
+          className="sb-link w-full flex items-center px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors"
+          style={{ color: TEXT_FAINT }}
+          onMouseEnter={(e) => { e.currentTarget.style.background = HOVER_BG }}
+          onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+          data-testid="sidebar-toggle"
+        >
+          <span className="sb-wide flex items-center gap-3" title="Show icons only, to give the page more room">
+            <ChevronsLeft size={17} className="shrink-0" strokeWidth={2} />
+            <span>Collapse menu</span>
+          </span>
+          <span className="sb-rail items-center justify-center" title="Expand menu">
+            <ChevronsRight size={17} className="shrink-0" strokeWidth={2} />
+            <span className="sr-only">Expand menu</span>
+          </span>
+        </button>
+      </div>
 
       {/* ── Current session card ───────────────────────────── */}
       <SessionClock />
@@ -182,7 +228,7 @@ export default function Sidebar({ pendingOvertimeCount, unreadMessages, pendingL
         {/* Dropdown (opens upward) */}
         {menuOpen && (
           <div
-            className="absolute left-3 right-3 bottom-full mb-2 rounded-xl overflow-hidden z-50 animate-fade-in"
+            className="sb-menu absolute left-3 right-3 bottom-full mb-2 rounded-xl overflow-hidden z-50 animate-fade-in"
             style={{ background: '#1F1F22', border: '1px solid rgba(255,255,255,0.12)', boxShadow: '0 14px 36px -10px rgba(0,0,0,0.7)' }}
           >
             <button
@@ -213,7 +259,8 @@ export default function Sidebar({ pendingOvertimeCount, unreadMessages, pendingL
         <button
           type="button"
           onClick={() => setMenuOpen((v) => !v)}
-          className="w-full flex items-center gap-3 px-2 py-1.5 rounded-xl transition-colors"
+          title={userName}
+          className="sb-user w-full flex items-center gap-3 px-2 py-1.5 rounded-xl transition-colors"
           onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.04)' }}
           onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
         >
@@ -221,11 +268,11 @@ export default function Sidebar({ pendingOvertimeCount, unreadMessages, pendingL
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/timevera-white.png?v=1" alt="Timevera" className="w-full h-full object-contain scale-[1.15]" />
           </div>
-          <div className="flex-1 min-w-0 text-left">
+          <div className="sb-wide flex-1 min-w-0 text-left">
             <div className="text-sm font-semibold truncate text-white">{userName}</div>
             <div className="text-[11px] truncate" style={{ color: TEXT_FAINT }}>{userEmail || (role === 'supervisor' ? 'Supervisor' : 'Administrator')}</div>
           </div>
-          <ChevronDown size={15} className={`transition-transform ${menuOpen ? 'rotate-180' : ''}`} style={{ color: TEXT_FAINT }} />
+          <ChevronDown size={15} className={`sb-wide transition-transform ${menuOpen ? 'rotate-180' : ''}`} style={{ color: TEXT_FAINT }} />
         </button>
       </div>
     </aside>

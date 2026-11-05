@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useRef, useState, useTransition } from 'react'
 import Link from 'next/link'
-import { Bell, Timer, Banknote, AlertTriangle, Link2, UserX, Inbox } from 'lucide-react'
+import { Bell, Timer, Banknote, AlertTriangle, Link2, UserX, Inbox, FolderPlus } from 'lucide-react'
 import { markInboxReadAction } from './inbox-actions'
 
 export interface InboxItem {
@@ -22,6 +22,7 @@ const ICONS: Record<string, { icon: typeof Bell; color: string; href: string }> 
   overtime_request:       { icon: Timer,         color: '#B45309', href: '/overtime' },
   leave:                  { icon: Timer,         color: '#71717A', href: '/leave' },
   message:                { icon: Inbox,         color: '#71717A', href: '/messages' },
+  project_added:          { icon: FolderPlus,    color: '#1C1A16', href: '/projects' },
 }
 
 function relTime(iso: string): string {

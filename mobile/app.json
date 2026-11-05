@@ -2,7 +2,7 @@
   "expo": {
     "name": "Timevera",
     "slug": "timevera-timesheets",
-    "version": "7.8",
+    "version": "7.9",
     "scheme": "timevera",
     "orientation": "portrait",
     "userInterfaceStyle": "light",

@@ -1,6 +1,37 @@
 'use server'
-import { createAdminClient } from '@/lib/server'
+import { createClient, createAdminClient } from '@/lib/server'
 import { revalidatePath } from 'next/cache'
+import { notificationSettingsFromForm } from '@/lib/notification-settings'
+
+/**
+ * Notification switches (0038). The database gate drops any inbox row whose
+ * switch is off, and the phone reads the same row for its local reminders.
+ */
+export async function saveNotificationSettingsAction(
+  _prev: string | null,
+  formData: FormData,
+): Promise<string | null> {
+  // Settings is an admin page and the middleware keeps everyone else out of it.
+  // Checked here as well, because these switches decide what the whole company
+  // is told and an action can be called without opening the page.
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return 'Please sign in again.'
+  const admin = createAdminClient()
+  const { data: me } = await admin.from('profiles').select('role, portal_admin').eq('id', user.id).maybeSingle()
+  if (!(me?.role === 'admin' || me?.portal_admin === true)) return 'Only an administrator can change the notification switches.'
+
+  // Merge into the stored row: a key this version of the dashboard does not
+  // know (a newer switch) is kept, not wiped by a save from an older tab.
+  const { data: cur } = await admin.from('settings').select('value').eq('key', 'notifications').maybeSingle()
+  const value = { ...((cur?.value as Record<string, unknown> | null) ?? {}), ...notificationSettingsFromForm(formData) }
+  const { error } = await admin
+    .from('settings')
+    .upsert({ key: 'notifications', value }, { onConflict: 'key' })
+  if (error) return error.message
+  revalidatePath('/settings')
+  return null
+}
 
 /** Pay cycle (PRD §15 "Fortnightly (configurable)") and labour-cost alerts (PRD §18). */
 export async function savePayCycleAction(

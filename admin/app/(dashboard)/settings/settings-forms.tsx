@@ -3,8 +3,9 @@ import { useActionState, useEffect, useRef, useState } from 'react'
 import { CheckCircle, XCircle, Loader2, Play } from 'lucide-react'
 import { Input } from '@/components/ui'
 import Dropdown from '@/components/dropdown'
-import { savePayCycleAction, saveLabourAlertAction, saveAutoPayRunAction } from './actions'
+import { savePayCycleAction, saveLabourAlertAction, saveAutoPayRunAction, saveNotificationSettingsAction } from './actions'
 import type { PayCycle } from '@/lib/pay-cycle'
+import { NOTIFICATION_SWITCHES, type NotificationSettings } from '@/lib/notification-settings'
 
 function SaveButton({ pending, saved }: { pending: boolean; saved: boolean }) {
   return (
@@ -191,6 +192,60 @@ export function AutoPayRunForm({ enabled, lastPeriod }: { enabled: boolean; last
         </button>
       </div>
       {result && <p className="text-xs text-muted">{result}</p>}
+    </form>
+  )
+}
+
+/**
+ * Notification switches (0038): one checkbox per notification, grouped by who
+ * receives it. Off = the inbox row is never written, so neither the phone push
+ * nor the admin bell sees it. Switches marked with an app version also need
+ * the phone to be on that version (local reminders).
+ */
+export function NotificationsForm({ settings }: { settings: NotificationSettings }) {
+  const [error, formAction, pending] = useActionState(saveNotificationSettingsAction, null)
+  const [on, setOn] = useState<NotificationSettings>(settings)
+  const saved = useSavedFlash(pending, error)
+
+  const group = (audience: 'workers' | 'office', title: string, blurb: string) => (
+    <div className="flex-1 min-w-0">
+      <h3 className="text-xs font-semibold text-muted uppercase tracking-widest mb-1">{title}</h3>
+      <p className="text-xs text-muted mb-3">{blurb}</p>
+      <div className="flex flex-col gap-3">
+        {NOTIFICATION_SWITCHES.filter((s) => s.audience === audience).map((s) => (
+          <label key={s.key} className="flex items-start gap-3 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              name={`sw_${s.key}`}
+              checked={on[s.key] !== false}
+              onChange={(e) => setOn((cur) => ({ ...cur, [s.key]: e.target.checked }))}
+              disabled={pending}
+              className="mt-0.5 h-4 w-4 shrink-0 rounded border-line accent-brand cursor-pointer"
+            />
+            <span className="min-w-0">
+              <span className="block text-sm font-medium text-ink">{s.label}</span>
+              <span className="block text-xs text-muted mt-0.5">
+                {s.detail}
+                {s.needsApp ? <span className="text-slate-400"> App {s.needsApp} or later.</span> : null}
+              </span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </div>
+  )
+
+  return (
+    <form action={formAction} className="flex flex-col flex-1 gap-5">
+      <ErrorBox error={error} />
+      <div className="flex flex-col md:flex-row gap-6 md:gap-10">
+        {group('workers', "Workers' phones", 'Pushed to the Timevera app. A worker can also mute everything for themselves in the app’s Settings.')}
+        {group('office', 'Office', 'Admins and supervisors: the bell in the dashboard and, for anyone with the app, a push.')}
+      </div>
+      <div className="mt-auto pt-1 flex flex-wrap items-center gap-3">
+        <SaveButton pending={pending} saved={saved} />
+        <span className="text-xs text-muted">Takes effect for the next notification. Nothing already sent is recalled.</span>
+      </div>
     </form>
   )
 }

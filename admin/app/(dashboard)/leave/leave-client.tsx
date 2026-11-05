@@ -1,4 +1,5 @@
 'use client'
+import ScrollX from '@/components/scroll-x'
 import { useEffect, useState, useTransition } from 'react'
 import { useRouter, usePathname, useSearchParams } from 'next/navigation'
 import { CheckCircle, XCircle, CalendarDays } from 'lucide-react'
@@ -156,7 +157,7 @@ export default function LeaveClient({
       {view === 'reviewed' && (
         recent.length > 0 ? (
           <Card>
-            <div className="overflow-x-auto"><table className="w-full text-sm min-w-[720px]">
+            <ScrollX><table className="w-full text-sm min-w-[720px]">
               <thead>
                 <tr className="text-left border-b border-slate-100">
                   {['Employee', 'Type', 'Dates', 'Days', 'Reason', 'Decision', 'Reviewed'].map((h) => (
@@ -181,7 +182,7 @@ export default function LeaveClient({
                   </tr>
                 ))}
               </tbody>
-            </table></div>
+            </table></ScrollX>
           </Card>
         ) : (
           <Card><p className="text-muted text-sm py-4 text-center">No reviewed leave requests yet.</p></Card>

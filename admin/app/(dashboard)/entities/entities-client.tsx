@@ -1,4 +1,5 @@
 'use client'
+import ScrollX from '@/components/scroll-x'
 import { useState } from 'react'
 import { Card, PageHeader, Badge } from '@/components/ui'
 import { toggleEntityStatusAction } from './actions'
@@ -68,7 +69,7 @@ export default function EntitiesClient({
             No entities yet. Add Build One and ARKO Joinery to get started.
           </p>
         ) : (
-          <div className="overflow-x-auto"><table className="w-full text-sm min-w-[700px]">
+          <ScrollX><table className="w-full text-sm min-w-[700px]">
             <thead>
               <tr className="text-left border-b border-slate-200">
                 {['Name', 'Overtime rules', 'Xero', 'Status', ''].map((h) => (
@@ -154,7 +155,7 @@ export default function EntitiesClient({
                 </tr>
               ))}
             </tbody>
-          </table></div>
+          </table></ScrollX>
         )}
       </Card>
 

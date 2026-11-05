@@ -1,4 +1,5 @@
 'use client'
+import ScrollX from '@/components/scroll-x'
 import { Fragment, useState } from 'react'
 import { Pencil } from 'lucide-react'
 import { Card, Badge } from '@/components/ui'
@@ -13,6 +14,11 @@ interface Project {
   name: string
   client: string | null
   code: string | null
+  address: string | null
+  /** 'admin' (dashboard) or 'app' (added by a worker from the phone, 0038). */
+  source: 'admin' | 'app'
+  /** Name of the worker who added it from the app; null for dashboard projects. */
+  added_by: string | null
   business_entity_id: string
   status: string
   budget_hours: number | null
@@ -64,6 +70,23 @@ export default function ProjectsClient({
 }) {
   const [activeId, setActiveId] = useState<string | 'all'>('all')
   const [editing, setEditing] = useState<Project | null>(null)
+  // Archive / Restore: which row is being changed, and what the server said if it refused.
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const toggleStatus = async (p: Project) => {
+    setBusyId(p.id)
+    setNotice(null)
+    const fd = new FormData()
+    fd.set('id', p.id)
+    fd.set('current_status', p.status)
+    try {
+      setNotice(await toggleProjectStatusAction(fd))
+    } catch {
+      setNotice('That did not go through. Check your connection and try again.')
+    } finally {
+      setBusyId(null)
+    }
+  }
 
   const visible =
     activeId === 'all'
@@ -129,12 +152,25 @@ export default function ProjectsClient({
         })}
       </div>
 
+      {/* Fixed on screen, not in the page flow: Archive / Restore sit far down a
+          long list, and a message at the top of the page would go unseen. */}
+      {notice && (
+        <div
+          role="alert"
+          data-testid="projects-notice"
+          className="fixed top-6 left-1/2 z-50 flex w-[min(92vw,640px)] -translate-x-1/2 items-start justify-between gap-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 shadow-lg"
+        >
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="shrink-0 font-semibold hover:underline">Dismiss</button>
+        </div>
+      )}
+
       {/* ── Projects table ─────────────────────────────────────── */}
       <Card>
         {visible.length === 0 ? (
           <p className="text-muted text-sm py-8 text-center">No projects for this entity yet.</p>
         ) : (
-          <div className="overflow-x-auto"><table className="w-full text-sm min-w-[1060px]">
+          <ScrollX><table className="w-full text-sm min-w-[1060px]">
             <thead>
               <tr className="border-b border-slate-200">
                 {['Name', 'Client', 'Code', 'Dates', 'Hours (actual / budget)', 'Labour cost (actual / budget)', 'Status', ''].map((h) => (
@@ -167,7 +203,15 @@ export default function ProjectsClient({
                       key={p.id}
                       className="border-t border-slate-100 hover:bg-slate-50/60 transition-colors align-top"
                     >
-                      <td className="py-3 pr-4 font-semibold text-ink max-w-[220px] truncate">{p.name}</td>
+                      <td className="py-3 pr-4 max-w-[240px]">
+                        <div className="font-semibold text-ink truncate">{p.name}</div>
+                        {p.address && <div className="text-xs text-muted truncate">{p.address}</div>}
+                        {p.added_by && (
+                          <div className="inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-[10px] font-semibold" style={{ background: 'rgba(154,122,78,0.14)', color: '#7A5F3B' }}>
+                            Added from the app by {p.added_by}
+                          </div>
+                        )}
+                      </td>
                       <td className="py-3 pr-4 text-muted max-w-[160px] truncate">{p.client ?? '—'}</td>
                       <td className="py-3 pr-4 text-muted font-mono text-xs">{p.code ?? '—'}</td>
                       <td className="py-3 pr-4 text-muted text-xs whitespace-nowrap">
@@ -193,20 +237,18 @@ export default function ProjectsClient({
                           >
                             <Pencil size={11} /> Edit
                           </button>
-                          <form action={toggleProjectStatusAction}>
-                            <input type="hidden" name="id" value={p.id} />
-                            <input type="hidden" name="current_status" value={p.status} />
-                            <button
-                              type="submit"
-                              className={`inline-flex items-center px-3 py-1.5 rounded-lg text-xs font-semibold active:scale-95 transition-all shadow-sm whitespace-nowrap ${
-                                p.status === 'active'
-                                  ? 'bg-red-500 text-white hover:bg-red-600'
-                                  : 'bg-brand text-white hover:bg-brand-dark'
-                              }`}
-                            >
-                              {p.status === 'active' ? 'Archive' : 'Restore'}
-                            </button>
-                          </form>
+                          <button
+                            type="button"
+                            onClick={() => toggleStatus(p)}
+                            disabled={busyId === p.id}
+                            className={`inline-flex items-center px-3 py-1.5 rounded-lg text-xs font-semibold active:scale-95 transition-all shadow-sm whitespace-nowrap disabled:opacity-60 ${
+                              p.status === 'active'
+                                ? 'bg-red-500 text-white hover:bg-red-600'
+                                : 'bg-brand text-white hover:bg-brand-dark'
+                            }`}
+                          >
+                            {p.status === 'active' ? 'Archive' : 'Restore'}
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -214,7 +256,7 @@ export default function ProjectsClient({
                 </Fragment>
               ))}
             </tbody>
-          </table></div>
+          </table></ScrollX>
         )}
       </Card>
       <p className="text-xs mt-4" style={{ color: '#A39C90' }}>

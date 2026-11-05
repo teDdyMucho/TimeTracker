@@ -15,6 +15,104 @@
   ::-webkit-scrollbar-thumb:hover { background: #C2BBAC; }
 }
 
+/* ── Wide tables: the pinned sideways scrollbar (components/scroll-x.tsx) ──── */
+
+/* Sits under the table; "sticky" keeps it at the bottom of the window while
+   the table runs on below. It is drawn (a track and a thumb) instead of being
+   a browser scrollbar, so it is always visible and looks the same in Chrome,
+   Edge, Firefox and Safari. Thicker and darker than the page scrollbars so it
+   is easy to grab with a mouse. */
+.scroll-x-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  height: 17px;
+  display: flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.97);
+  border-top: 1px solid #ECEAE4;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.scroll-x-track {
+  position: relative;
+  flex: 1 1 auto;
+  height: 12px;
+  border-radius: 9999px;
+  background: #F1EFEA;
+  cursor: pointer;
+}
+.scroll-x-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 48px; /* sized and placed by scroll-x.tsx */
+  box-sizing: border-box;
+  border: 2px solid #F1EFEA;
+  border-radius: 9999px;
+  background: #A39C8F;
+  cursor: grab;
+  touch-action: none;
+  transition: background-color 0.12s ease-out;
+}
+.scroll-x-thumb:hover { background: #6F695E; }
+.scroll-x-thumb.is-dragging { background: #6F695E; cursor: grabbing; }
+
+/* The table's own scrollbar would be a second one right under the pinned bar. */
+.scroll-x-hide { scrollbar-width: none; }
+.scroll-x-hide::-webkit-scrollbar { display: none; }
+
+/* A soft shade on the side that has more columns. */
+.scroll-x-shade {
+  position: absolute;
+  top: 0;
+  bottom: 17px;
+  width: 18px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease-out;
+  z-index: 10;
+}
+.scroll-x-shade.is-on { opacity: 1; }
+.scroll-x-shade-left  { left: 0;  background: linear-gradient(to right, rgba(28, 26, 22, 0.10), rgba(28, 26, 22, 0)); }
+.scroll-x-shade-right { right: 0; background: linear-gradient(to left,  rgba(28, 26, 22, 0.10), rgba(28, 26, 22, 0)); }
+
+/* Touch screens scroll a table with a finger: keep its own scrollbar, no pinned bar. */
+@media not ((hover: hover) and (pointer: fine)) {
+  .scroll-x-bar { display: none; }
+  .scroll-x-shade { bottom: 0; }
+  .scroll-x-hide { scrollbar-width: auto; }
+  .scroll-x-hide::-webkit-scrollbar { display: block; }
+}
+
+/* ── Sidebar: full width or an icon rail (components/sidebar.tsx) ───────────
+   data-mode: expanded | collapsed | auto. "auto" is the rail below 1440 px,
+   the width under which the widest tables (Attendance, Projects) do not fit
+   beside a full sidebar. On a phone (below 1024 px) the sidebar is a drawer
+   and always full width. Keep 1439.98px in step with SIDEBAR_AUTO_RAIL in
+   lib/sidebar-mode.ts. */
+.sb { width: 15rem; transition: width 0.18s ease-out; }
+.sb .sb-rail { display: none; }
+@media (min-width: 1024px) {
+  .sb[data-mode="collapsed"] { width: 4.5rem; }
+  .sb[data-mode="collapsed"] .sb-wide { display: none; }
+  .sb[data-mode="collapsed"] .sb-rail { display: flex; }
+  .sb[data-mode="collapsed"] .sb-link { justify-content: center; padding-left: 0; padding-right: 0; }
+  .sb[data-mode="collapsed"] .sb-user { justify-content: center; padding-left: 0; padding-right: 0; }
+  .sb[data-mode="collapsed"] .sb-badge { position: absolute; top: 3px; right: 5px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 9px; }
+  .sb[data-mode="collapsed"] .sb-menu { right: auto; width: 11rem; }
+}
+@media (min-width: 1024px) and (max-width: 1439.98px) {
+  .sb[data-mode="auto"] { width: 4.5rem; }
+  .sb[data-mode="auto"] .sb-wide { display: none; }
+  .sb[data-mode="auto"] .sb-rail { display: flex; }
+  .sb[data-mode="auto"] .sb-link { justify-content: center; padding-left: 0; padding-right: 0; }
+  .sb[data-mode="auto"] .sb-user { justify-content: center; padding-left: 0; padding-right: 0; }
+  .sb[data-mode="auto"] .sb-badge { position: absolute; top: 3px; right: 5px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 9px; }
+  .sb[data-mode="auto"] .sb-menu { right: auto; width: 11rem; }
+}
+
 /* ── Keyframes ──────────────────────────────────────────────────────────── */
 
 @keyframes fadeInUp {

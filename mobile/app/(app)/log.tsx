@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Button, Card, Chip, Label } from '@/components/ui';
+import AddProjectSheet from '@/components/add-project-sheet';
 import { formatHours } from '@/lib/format';
 import { useAuth } from '@/store/auth';
 import {
@@ -57,6 +58,7 @@ export default function LogHours() {
     line: 0,
     search: '',
   });
+  const [addOpen, setAddOpen] = useState(false);
 
   // Load entities the employee may log against.
   useEffect(() => {
@@ -318,14 +320,40 @@ export default function LogHours() {
                   <Text className="text-muted text-center">
                     {picker.search
                       ? 'No projects match your search.'
-                      : 'No active projects found.\nAsk an admin to create one in the dashboard.'}
+                      : 'No active projects found yet.'}
                   </Text>
                 </View>
+              }
+              ListFooterComponent={
+                <Pressable
+                  className="px-5 py-4"
+                  // The picker has to finish closing first: an iPhone will not
+                  // present a second sheet while the first is still sliding away.
+                  onPress={() => { setPicker((p) => ({ ...p, open: false })); setTimeout(() => setAddOpen(true), 450); }}
+                >
+                  <Text className="text-brand font-semibold">＋ Can&rsquo;t find your project? Add it</Text>
+                </Pressable>
               }
             />
           )}
         </SafeAreaView>
       </Modal>
+
+      {businessId && profile ? (
+        <AddProjectSheet
+          visible={addOpen}
+          onClose={() => setAddOpen(false)}
+          businessEntityId={businessId}
+          businessName={entities.find((e) => e.id === businessId)?.name}
+          projects={projects}
+          userId={profile.id}
+          onUseExisting={(p) => updateLine(picker.line, { projectId: p.id, projectName: p.name })}
+          onCreated={(p) => {
+            setProjects((cur) => [...cur.filter((x) => x.id !== p.id), p].sort((a, b) => a.name.localeCompare(b.name)));
+            updateLine(picker.line, { projectId: p.id, projectName: p.name });
+          }}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }
