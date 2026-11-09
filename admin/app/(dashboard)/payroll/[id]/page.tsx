@@ -6,7 +6,8 @@ import { Card, Badge } from '@/components/ui'
 import { PAY_BANDS, PAY_BAND_LABELS } from '@/lib/payroll'
 import { UNPAID_BREAK_KEY, PENDING_OVERTIME_KEY} from '@/lib/labour-cost'
 import { formatHours } from '@/lib/format'
-import { ArrowLeft, Download, FileSpreadsheet } from 'lucide-react'
+import { projectsWithoutJob } from '@/lib/xero-job-check'
+import { ArrowLeft, Download, FileSpreadsheet, AlertTriangle } from 'lucide-react'
 import RecalculateRunButton from '../recalculate-run-button'
 import { updatePayrollStatusAction } from '../actions'
 import AllowanceCell from './allowance-cell'
@@ -51,6 +52,11 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ id:
   const xeroConnected = !!(run as any).business_entities?.xero_tenant_id
   const status = (run as any).status as string
   const exported = status === 'exported' || (run as any).xero_sync_status === 'success'
+  // Projects with hours in this run and no Xero job chosen: the people who
+  // worked on them cannot be pushed. Said here, before the push.
+  const withoutJob = xeroConnected && !exported
+    ? await projectsWithoutJob(admin, (run as any).business_entity_id, (run as any).period_start, (run as any).period_end)
+    : []
 
   return (
     <div>
@@ -123,6 +129,22 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ id:
           </div>
         </div>
       </div>
+
+      {withoutJob.length > 0 && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 mb-5" data-testid="jobs-warning">
+          <AlertTriangle size={18} className="text-amber-600 mt-0.5 shrink-0" />
+          <div className="text-sm text-amber-900 min-w-0">
+            <p>
+              <strong>{withoutJob.length} project{withoutJob.length === 1 ? '' : 's'} with hours in this pay run {withoutJob.length === 1 ? 'has' : 'have'} no Xero job chosen:</strong>{' '}
+              {withoutJob.join(', ')}.
+            </p>
+            <p className="mt-1">
+              The people who worked on {withoutJob.length === 1 ? 'it' : 'them'} cannot be pushed to Xero until a job is chosen.{' '}
+              <Link href="/xero/jobs" className="font-semibold underline underline-offset-2">Choose the jobs</Link>
+            </p>
+          </div>
+        </div>
+      )}
 
       <Card>
         {entries.length === 0 ? (

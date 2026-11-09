@@ -688,6 +688,9 @@ export interface PayrollRow {
   overtime_status?: string | null
   /** The company whose project the hours were worked on. */
   business_entity_id?: string | null
+  /** The project and place of work. Only the Xero push needs them (job tracking); banding ignores both. */
+  project_id?: string | null
+  work_location?: string | null
   profiles?: { name?: string; email?: string; employer_entity_id?: string | null; unpaid_break_exempt?: boolean | null } | null
 }
 
@@ -704,12 +707,21 @@ export interface EmployeeBandTotals {
   pendingOvertimeHours: number
 }
 
+/** Part of one employee's day: the hours logged on one project at one place (before the break). */
+export interface DayPart { projectId: string | null; place: 'workshop' | 'site'; hours: number }
+
 export interface EmployeeBandsByDay {
   profileId: string
   name: string
   email: string | null
   /** band → (work_date → hours on that date). Only bands/dates with hours appear. */
   byBand: Record<PayBand, Record<string, number>>
+  /**
+   * work_date → that day's hours by project and place, as logged. The Xero
+   * push shares each band's hours of the day between these in proportion —
+   * the same way the cost reports apportion a day to projects.
+   */
+  parts: Record<string, DayPart[]>
   totalHours: number
   breakHours: number
   pendingOvertimeHours: number
@@ -740,9 +752,9 @@ function payrollGroups(rows: PayrollRow[], cfg: PayConfigEx, opts: AggregateOpti
     .filter((r) => r.profile_id)
     .map((r) => ({
       profile_id: r.profile_id,
-      project_id: null,
+      project_id: r.project_id ?? null,
       business_entity_id: payCompany(r),
-      work_location: 'site',
+      work_location: r.work_location === 'workshop' ? 'workshop' : 'site',
       work_date: r.work_date,
       hours: Number(r.hours),
       overtime_status: r.overtime_status ?? null,
@@ -813,12 +825,24 @@ export function aggregateEmployeeBandsByDay(
     const e = byEmp.get(g.profileId) ?? {
       profileId: g.profileId, name: m.name, email: m.email,
       byBand: Object.fromEntries(PAY_BANDS.map((b) => [b, {} as Record<string, number>])) as Record<PayBand, Record<string, number>>,
+      parts: {},
       totalHours: 0, breakHours: 0, pendingOvertimeHours: 0,
     }
     const banding = bandEmployeeDay(g.paid, g.date, holidays, cfg, flatRateIds.has(g.profileId), g.otApproved)
     for (const [band, h] of Object.entries(banding.bands)) {
       e.byBand[band as PayBand][g.date] = round2((e.byBand[band as PayBand][g.date] ?? 0) + (h as number))
     }
+    // The day's rows by project and place, in a fixed order so the same
+    // attendance always gives the same timesheet lines.
+    const dayParts = e.parts[g.date] ?? []
+    for (const r of g.rows) {
+      if (!(r.hours > 0)) continue
+      const same = dayParts.find((p) => p.projectId === r.project_id && p.place === r.work_location)
+      if (same) same.hours = round2(same.hours + r.hours)
+      else dayParts.push({ projectId: r.project_id, place: r.work_location, hours: round2(r.hours) })
+    }
+    dayParts.sort((a, b) => (a.projectId ?? '').localeCompare(b.projectId ?? '') || a.place.localeCompare(b.place))
+    if (dayParts.length) e.parts[g.date] = dayParts
     e.totalHours = round2(e.totalHours + g.total)
     e.breakHours = round2(e.breakHours + g.breakHours)
     e.pendingOvertimeHours = round2(e.pendingOvertimeHours + banding.pendingOvertime)

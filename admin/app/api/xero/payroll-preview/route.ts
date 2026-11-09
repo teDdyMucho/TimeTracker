@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createAdminClient } from '@/lib/server'
 import { PAY_BANDS, PAY_BAND_LABELS, type PayConfig } from '@/lib/payroll'
 import { aggregateEmployeeBands, employerMap, normalizePayConfig } from '@/lib/labour-cost'
+import { allRows } from '@/lib/all-rows'
 
 export const runtime = 'nodejs'
 
@@ -63,13 +64,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'entity_not_found', hint: 'Pass the entity id or its Xero tenant id.' }, { status: 404 })
   }
 
-  const { data: tsRows } = await admin
+  const tsRows = await allRows((a, b) => admin
     .from('timesheets')
-    .select('profile_id, work_date, hours, overtime_status, business_entity_id, profiles!inner(name, email, flat_rate, status, employer_entity_id, unpaid_break_exempt)')
+    .select('id, profile_id, work_date, hours, overtime_status, business_entity_id, profiles!timesheets_profile_id_fkey!inner(name, email, flat_rate, status, employer_entity_id, unpaid_break_exempt)')
     .eq('profiles.status', 'active') // deactivated staff are never previewed
     .gte('work_date', periodStart)
     .lte('work_date', periodEnd)
     .eq('status', 'approved') // only approved attendance is paid
+    .order('id').range(a, b))
 
   const { data: holRows } = await admin
     .from('public_holidays')

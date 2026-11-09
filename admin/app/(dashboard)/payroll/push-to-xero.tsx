@@ -1,5 +1,6 @@
 'use client'
 import { useState } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Upload, Loader2, CheckCircle, XCircle } from 'lucide-react'
 
@@ -32,6 +33,9 @@ async function hostMessage(res: Response): Promise<string> {
 }
 
 interface Progress { processed: number; total: number; note?: string }
+
+/** "Cotham Road, Kew Factory 39.05 h · Tekton Factory 3.5 h" — where one person's hours went in Xero. */
+const jobsText = (jobs: { name: string; hours: number }[]) => jobs.map((j) => `${j.name} ${j.hours} h`).join(' · ')
 
 /**
  * Push a pay run's approved hours to Xero as draft timesheets.
@@ -259,6 +263,9 @@ export default function PushToXeroButton({ runId }: { runId: string }) {
                         )}
                         {!r.ok && <span className="text-muted"> — {r.reason ?? (typeof r.error === 'string' ? r.error : 'error')}</span>}
                         {r.ok && r.note && <span className="block text-xs text-muted">{r.note}</span>}
+                        {r.ok && Array.isArray(r.jobs) && r.jobs.length > 0 && (
+                          <span className="block text-xs text-muted" data-testid="xero-push-jobs">Jobs: {jobsText(r.jobs)}</span>
+                        )}
                         {r.ok && r.warning && <span className="block text-xs text-amber-700">{r.warning}</span>}
                         {r.ok && r.unmapped && <span className="text-amber-600 text-xs"> (no Xero rate for: {r.unmapped.join(', ')})</span>}
                       </div>
@@ -266,6 +273,13 @@ export default function PushToXeroButton({ runId }: { runId: string }) {
                   ))}
                   {(result.results ?? []).length === 0 && <p className="text-xs text-muted">No worked hours in this period.</p>}
                 </div>
+                {(result.results ?? []).some((r: any) => !r.ok && r.code === 'jobs') && (
+                  <p className="text-sm mb-4">
+                    <Link href="/xero/jobs" className="font-semibold text-ink underline underline-offset-2" data-testid="xero-push-open-jobs">
+                      Open Xero → Project jobs
+                    </Link>
+                  </p>
+                )}
 
                 {(result.leaveTotal ?? 0) > 0 && (
                   <>

@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { allRows } from '@/lib/all-rows'
 import { grossPay } from '@/lib/payroll'
 import { aggregateEmployeeBandsByDay, buildRateHistory, rateOn, normalizePayConfig, labourCost, money, employerMap, UNPAID_BREAK_KEY, PENDING_OVERTIME_KEY, type RateRow } from '@/lib/labour-cost'
 import { PAY_BANDS, type PayBand } from '@/lib/payroll'
@@ -43,15 +44,15 @@ export async function computePayrollEntries(
   // Rows from ALL companies are loaded: wages go to the employee's own
   // employer (TV6), whichever company's project they worked on, and the
   // unpaid break is deducted once per day. overtime_status feeds TV3.
-  const { data: allRows } = await admin
+  const tsRows = await allRows((a, b) => admin
     .from('timesheets')
-    .select('profile_id, work_date, hours, overtime_status, business_entity_id, profiles!inner(name, email, flat_rate, status, employer_entity_id, unpaid_break_exempt)')
+    .select('id, profile_id, work_date, hours, overtime_status, business_entity_id, profiles!timesheets_profile_id_fkey!inner(name, email, flat_rate, status, employer_entity_id, unpaid_break_exempt)')
     .eq('profiles.status', 'active') // deactivated staff are never paid
     .gte('work_date', periodStart)
     .lte('work_date', periodEnd)
     .eq('status', 'approved') // only approved attendance is paid
+    .order('id').range(a, b)) as any[]
 
-  const tsRows = (allRows ?? []) as any[]
   const employerOf = employerMap(tsRows)
   const paidHere = (r: any) => (employerOf[r.profile_id] ?? r.business_entity_id) === businessEntityId
   if (!tsRows.some(paidHere)) {

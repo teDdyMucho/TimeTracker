@@ -265,8 +265,10 @@ export interface XeroTrackingOption { id: string; name: string }
 export interface XeroTimesheetTracking {
   categoryId: string | null             // payroll's timesheet tracking category (null = payroll names none)
   options: XeroTrackingOption[]          // that category's active options
-  required: boolean                      // payroll Settings names a timesheet category → attach up front
-  fallbackOptions: XeroTrackingOption[]  // first active Accounting category's options, for retry only
+  required: boolean                      // payroll Settings names a timesheet category → every line carries a job
+  fallbackOptions: XeroTrackingOption[]  // first active Accounting category's options, used only if Xero asks for a job
+  /** Name of the category the jobs come from ("Job", "Location"), for the Project jobs page. */
+  categoryName?: string | null
 }
 
 const activeOptions = (cat: any): XeroTrackingOption[] =>
@@ -278,15 +280,18 @@ const activeOptions = (cat: any): XeroTrackingOption[] =>
  * Find out which tracking category ("Job") payroll timesheets use, and its options.
  *
  * Payroll `Settings.TrackingCategories.TimesheetCategories` is the source of truth
- * when it names a category: we attach one of THAT category's options. Picking an
+ * when it names a category: lines carry options of THAT category. Picking an
  * arbitrary Accounting category instead made ARKO's push fail with "Tracking
  * Option … does not exist".
  *
- * It is not always set, though: Build One's org names no category there yet
- * rejects untracked lines ("TrackingItemID is required for each timesheet line")
- * because employees' pay templates carry the Job category. For that case we
- * return the first active Accounting category's options as `fallbackOptions`,
- * which the push route uses only when Xero asks for a TrackingItemID.
+ * It is not always set, though: an org can name no category there yet reject
+ * lines without a job ("TrackingItemID is required for each timesheet line")
+ * because employees' pay templates carry one (Build One, Oct 2026). For that
+ * case the first active Accounting category's options are returned as
+ * `fallbackOptions`, which the push uses only when Xero asks for a job.
+ *
+ * WHICH option a line gets is decided per project (lib/xero-jobs.ts), never
+ * here: attaching the first option to every line put all hours on one job.
  */
 export async function fetchTimesheetTracking(token: string, tenantId: string): Promise<XeroTimesheetTracking> {
   // A missing scope (401 / 403) means "nothing to offer". Anything else — a
@@ -303,9 +308,9 @@ export async function fetchTimesheetTracking(token: string, tenantId: string): P
   const fallbackOptions = activeOptions(categories[0])
   const payrollCat = payrollCategoryId ? categories.find((c) => c.TrackingCategoryID === payrollCategoryId) : null
   if (payrollCat) {
-    return { categoryId: payrollCategoryId, options: activeOptions(payrollCat), required: true, fallbackOptions }
+    return { categoryId: payrollCategoryId, options: activeOptions(payrollCat), required: true, fallbackOptions, categoryName: payrollCat.Name ?? null }
   }
-  return { categoryId: null, options: [], required: false, fallbackOptions }
+  return { categoryId: null, options: [], required: false, fallbackOptions, categoryName: categories[0]?.Name ?? null }
 }
 
 export interface XeroPayCalendar {

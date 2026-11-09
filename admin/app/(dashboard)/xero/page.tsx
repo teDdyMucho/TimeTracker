@@ -1,6 +1,7 @@
+import Link from 'next/link'
 import { createAdminClient } from '@/lib/server'
 import { Card, PageHeader } from '@/components/ui'
-import { CheckCircle2, XCircle, Users, Tags } from 'lucide-react'
+import { CheckCircle2, XCircle, Users, Tags, Briefcase } from 'lucide-react'
 import {
   getValidXeroToken,
   fetchXeroEmployees,
@@ -61,7 +62,24 @@ export default async function XeroPage() {
       <PageHeader
         title="Xero"
         subtitle="Employees and pay categories pulled live from your connected Xero organisation."
+        action={linked.length > 0 ? (
+          <Link
+            href="/xero/jobs"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-white whitespace-nowrap"
+            style={{ background: '#1C1A16' }}
+            data-testid="open-project-jobs"
+          >
+            <Briefcase size={15} /> Project jobs
+          </Link>
+        ) : undefined}
       />
+
+      {linked.length > 0 && (
+        <p className="text-sm text-muted -mt-3 mb-6 max-w-3xl">
+          <Link href="/xero/jobs" className="font-semibold text-ink underline underline-offset-2">Project jobs</Link> sets which
+          job in Xero each project&rsquo;s hours go to when a pay run is pushed.
+        </p>
+      )}
 
       {linked.length === 0 ? (
         <Card>

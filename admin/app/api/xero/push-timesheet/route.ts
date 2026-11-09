@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createAdminClient } from '@/lib/server'
 import { PAY_BANDS } from '@/lib/payroll'
 import { aggregateEmployeeBandsByDay, employerMap, normalizePayConfig } from '@/lib/labour-cost'
+import { allRows } from '@/lib/all-rows'
+import { loadJobLinks } from '@/lib/xero-job-check'
 import {
   getValidXeroToken,
   fetchXeroEmployees,
@@ -43,8 +45,10 @@ const BUDGET_MS = Math.max(500, Number(process.env.XERO_PUSH_BUDGET_MS) || 5000)
  *   POST /api/xero/push-timesheet?run=<payrollRunId>
  *   POST /api/xero/push-timesheet?entity=<id>&from=YYYY-MM-DD&to=YYYY-MM-DD
  *
- * One timesheet per employee, one line per pay band mapped to a Xero earnings
- * rate. Once approved in Xero, the hours flow into the matching draft pay run.
+ * One timesheet per employee, one line per pay band (mapped to a Xero earnings
+ * rate) and Xero job (from the project the hours were logged on — Xero →
+ * Project jobs). Once approved in Xero, the hours flow into the matching
+ * draft pay run.
  * Requires the payroll.timesheets scope.
  *
  * With `&resume=1` the push runs as several short requests (see
@@ -136,12 +140,13 @@ export async function POST(req: NextRequest) {
   //    feeds the entity's "overtime must be approved" rule (PRD §10). Rows from
   //    every entity are loaded so the unpaid break is deducted once per day;
   //    only this entity's rows contribute hours (see aggregateEmployeeBandsByDay).
-  const { data: tsRows } = await admin
+  const tsRows = await allRows((a, b) => admin
     .from('timesheets')
-    .select('profile_id, work_date, hours, overtime_status, business_entity_id, profiles!inner(name, email, flat_rate, status, employer_entity_id, xero_payroll, unpaid_break_exempt)')
+    .select('id, profile_id, project_id, work_location, work_date, hours, overtime_status, business_entity_id, profiles!timesheets_profile_id_fkey!inner(name, email, flat_rate, status, employer_entity_id, xero_payroll, unpaid_break_exempt)')
     .eq('profiles.status', 'active') // deactivated staff are never pushed
     .gte('work_date', from).lte('work_date', to)
     .eq('status', 'approved') // only approved attendance is paid
+    .order('id').range(a, b))
 
   const { data: holRows } = await admin
     .from('public_holidays').select('date').gte('date', from).lte('date', to)
@@ -204,12 +209,22 @@ export async function POST(req: NextRequest) {
       endDate: l.end_date,
     }))
 
+  // Which Xero job each project's hours go to, in THIS company's Xero (Xero →
+  // Project jobs). Projects of the other company are in the list too: people
+  // are paid by their employer whichever company's project they worked on.
+  const [allLinks, { data: projectRows }] = await Promise.all([
+    loadJobLinks(admin),
+    admin.from('projects').select('id, name'),
+  ])
+  const jobLinks = allLinks[entity.id]?.projects ?? {}
+  const projectNames = Object.fromEntries(((projectRows ?? []) as any[]).map((p) => [p.id as string, p.name as string]))
+
   // What this push sends, as a fingerprint. If attendance was approved and the
   // run recalculated between two requests of one push, the people already sent
   // would keep the old hours while the run is marked exported: stop instead.
-  const digest = pushDigest(employees, notOnXero, leaves)
+  const digest = pushDigest(employees, notOnXero, leaves, jobLinks)
   if (carried && carried.digest !== digest) {
-    const error = 'The hours on this run changed while the push was running. Press Push to Xero again to send the current figures — timesheets already in Xero are updated, not duplicated.'
+    const error = 'The hours on this run, their projects or the Xero jobs chosen for them changed while the push was running. Press Push to Xero again to send the current figures — timesheets already in Xero are updated, not duplicated.'
     if (!dryRun) await failRun(`Push stopped part-way. ${error}`, anythingSent(carried) ? 'partial' : 'failed')
     return NextResponse.json({ code: 'hours_changed', error }, { status: 409 })
   }
@@ -236,7 +251,7 @@ export async function POST(req: NextRequest) {
       postLeave: (input) => postXeroLeave(token, tenant, input),
     }
     const out = await pushChunk({
-      entityName: entity.name, from, to, employees, notOnXero, leaves, dryRun, state,
+      entityName: entity.name, from, to, employees, notOnXero, leaves, jobLinks, projectNames, dryRun, state,
       deadline: resume ? started + BUDGET_MS : Infinity,
       resumable: resume,
       xero,

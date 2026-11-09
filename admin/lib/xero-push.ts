@@ -24,12 +24,20 @@
  *     sends that state back to continue, and waits first when Xero asks it to
  *     (60 calls a minute per organisation).
  *
+ * Jobs (7 Nov 2026): each line of a timesheet says which Xero job the hours
+ * belong to. A person's hours are split by the project and place they were
+ * logged on, and each project is linked to a job on Xero → Project jobs
+ * (lib/xero-jobs.ts). Before, every line was sent with the first job in
+ * Xero's list, so all hours landed on one job. A project with no job chosen
+ * stops that person's timesheet with the reason — it is never guessed.
+ *
  * Nothing here imports Next or Supabase. Xero is reached through the
  * `XeroPort` the route passes in, so the whole flow runs against a fake Xero
  * in tests. Real Xero is never written to by a test.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { PAY_BANDS } from './payroll'
+import { jobsOf, resolveJob, splitCents, type JobLink, type WorkPlace } from './xero-jobs'
 import {
   isXeroRateLimit,
   alignToOneCalendar,
@@ -49,12 +57,17 @@ import {
 
 // ── Inputs ───────────────────────────────────────────────────────────────────
 
+/** Part of one day: the hours logged on one project at one place (before the break). */
+export interface PushPart { projectId: string | null; place: WorkPlace; hours: number }
+
 /** One person's hours for the period: band → date → hours (aggregateEmployeeBandsByDay). */
 export interface PushEmployee {
   profileId: string
   name: string
   email: string | null
   byBand: Record<string, Record<string, number>>
+  /** date → that day's hours by project and place. Each band's hours of the day are shared between them in proportion. */
+  parts: Record<string, PushPart[]>
 }
 
 /** One approved leave request overlapping the period. `key` identifies it across requests. */
@@ -105,6 +118,10 @@ export interface PushResult {
   error?: string
   status?: number | string
   unmapped?: string[]
+  /** Hours per Xero job on the timesheet that was (or would be) sent. */
+  jobs?: { name: string; hours: number }[]
+  /** 'jobs': the row failed over the Xero jobs chosen for its projects (Xero → Project jobs is where to fix it). */
+  code?: 'jobs'
 }
 
 export interface LeaveResult {
@@ -147,13 +164,24 @@ export function newPushState(scope: string, from: string, to: string, digest = '
  * already sent would keep the old hours while the run is marked exported. The
  * route compares this on every request and stops the push when it differs.
  */
-export function pushDigest(employees: PushEmployee[], notOnXero: Set<string>, leaves: PushLeave[]): string {
+export function pushDigest(employees: PushEmployee[], notOnXero: Set<string>, leaves: PushLeave[], jobLinks: Record<string, JobLink> = {}): string {
+  // Only the links of projects this push touches: a job saved for some other
+  // project while a push is running must not stop the push.
+  const used = new Set<string>()
+  for (const e of employees) for (const ps of Object.values(e.parts ?? {})) for (const p of ps) if (p.projectId) used.add(p.projectId)
   const body = JSON.stringify([
     [...employees]
       .sort((a, b) => a.profileId.localeCompare(b.profileId))
-      .map((e) => [e.profileId, e.name, e.email, PAY_BANDS.map((b) => Object.entries(e.byBand[b] ?? {}).sort(([x], [y]) => x.localeCompare(y)))]),
+      .map((e) => [
+        e.profileId, e.name, e.email,
+        PAY_BANDS.map((b) => Object.entries(e.byBand[b] ?? {}).sort(([x], [y]) => x.localeCompare(y))),
+        // Which project and place the hours are on, and which job each goes to:
+        // a change to either between two requests would split one push in two.
+        Object.entries(e.parts ?? {}).sort(([x], [y]) => x.localeCompare(y)).map(([d, ps]) => [d, ps.map((p) => [p.projectId, p.place, p.hours])]),
+      ]),
     [...notOnXero].sort(),
     leaves.map((l) => l.key).sort(),
+    [...used].sort().map((id) => [id, jobLinks[id]?.workshop ?? null, jobLinks[id]?.site ?? null]),
   ])
   return createHash('sha256').update(body).digest('base64url').slice(0, 22)
 }
@@ -215,35 +243,84 @@ function addDays(date: string, days: number): string {
 
 const leaveDates = (l: PushLeave) => (l.startDate === l.endDate ? l.startDate : `${l.startDate} – ${l.endDate}`)
 
-/** One timesheet line per band that has hours and a matching Xero rate, each day's hours on its own day. */
+/** Where a part of a day goes: a Xero tracking option id, or null for a line without a job. */
+type JobOf = (part: PushPart) => string | null
+
+/**
+ * The timesheet lines for one person, each day's hours on its own day.
+ *
+ * Without `jobOf`: one line per band that has hours and a matching Xero rate,
+ * no job on it. With `jobOf`: one line per band AND job — each band's hours of
+ * a day are shared between that day's projects in proportion to the hours
+ * logged on them (as the cost reports do), to the hundredth of an hour, so
+ * the lines of a band always add up to exactly the band's hours.
+ */
 function buildLines(
-  emp: PushEmployee, rates: XeroEarningsRate[], xeroFrom: string, xeroTo: string, trackingItemId: string | null,
-): { lines: XeroTimesheetLine[]; unmapped: string[] } {
+  emp: PushEmployee, rates: XeroEarningsRate[], xeroFrom: string, xeroTo: string, jobOf: JobOf | null,
+  jobName: (id: string) => string = (id) => id,
+): { lines: XeroTimesheetLine[]; unmapped: string[]; jobs: { name: string; hours: number }[] } {
   const nDays = daysInPeriod(xeroFrom, xeroTo)
   const startMs = new Date(xeroFrom + 'T00:00:00Z').getTime()
   const dayIndex = (date: string) => Math.round((new Date(date + 'T00:00:00Z').getTime() - startMs) / 86_400_000)
   const lines: XeroTimesheetLine[] = []
   const unmapped: string[] = []
+  const jobCents = new Map<string, number>() // '' = no job
   for (const band of PAY_BANDS) {
     const perDay = emp.byBand[band] ?? {}
     const bandTotal = Object.values(perDay).reduce((a, b) => a + b, 0)
     if (bandTotal <= 0) continue
     const rateId = matchEarningsRateId(band, rates)
     if (!rateId) { unmapped.push(band); continue }
-    // NumberOfUnits is a per-day array over the aligned period.
-    const units = new Array(nDays).fill(0)
-    let placed = 0
-    for (const [date, h] of Object.entries(perDay)) {
-      const i = dayIndex(date)
-      if (i >= 0 && i < nDays) { units[i] = round2(units[i] + h); placed += h }
+    // NumberOfUnits is a per-day array over the aligned period. Counted in
+    // hundredths of an hour so nothing is lost or invented by rounding.
+    const byJob = new Map<string, number[]>()
+    const add = (job: string, i: number, cents: number) => {
+      if (cents <= 0) return
+      const units = byJob.get(job) ?? new Array(nDays).fill(0)
+      units[i] += cents
+      byJob.set(job, units)
+      jobCents.set(job, (jobCents.get(job) ?? 0) + cents)
     }
-    // Hours whose date fell outside the aligned window go on the last day, so
-    // the total is never lost (run period vs. pay calendar mismatch).
-    const leftover = round2(bandTotal - placed)
-    if (leftover > 0) units[nDays - 1] = round2(units[nDays - 1] + leftover)
-    lines.push({ earningsRateId: rateId, numberOfUnits: units, trackingItemId })
+    for (const [date, h] of Object.entries(perDay)) {
+      // Hours whose date fell outside the aligned window go on the last day, so
+      // the total is never lost (run period vs. pay calendar mismatch).
+      const at = dayIndex(date)
+      const i = at >= 0 && at < nDays ? at : nDays - 1
+      const cents = Math.round(h * 100)
+      const parts = jobOf ? (emp.parts?.[date] ?? []) : []
+      if (!jobOf || parts.length === 0) { add('', i, cents); continue }
+      const shares = splitCents(cents, parts.map((p) => p.hours))
+      parts.forEach((p, k) => add(jobOf(p) ?? '', i, shares[k]))
+    }
+    // A fixed order: by job name, the line without a job last.
+    const ordered = [...byJob.entries()].sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : jobName(a).localeCompare(jobName(b)) || a.localeCompare(b)))
+    for (const [job, units] of ordered) {
+      lines.push({ earningsRateId: rateId, numberOfUnits: units.map((c) => c / 100), trackingItemId: job || null })
+    }
   }
-  return { lines, unmapped }
+  const jobs = [...jobCents.entries()]
+    .map(([job, cents]) => ({ name: job ? jobName(job) : 'No job', hours: cents / 100 }))
+    .sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name))
+  return { lines, unmapped, jobs }
+}
+
+/** "Cotham Rd (workshop and site hours)" — the projects of one person that have no usable job, for the reason shown. */
+function describeUnlinked(items: { project: string; place: WorkPlace; gone?: string }[]): string {
+  const byProject = new Map<string, { places: Set<WorkPlace>; gone: Set<string> }>()
+  for (const it of items) {
+    const e = byProject.get(it.project) ?? { places: new Set<WorkPlace>(), gone: new Set<string>() }
+    e.places.add(it.place)
+    if (it.gone) e.gone.add(it.gone)
+    byProject.set(it.project, e)
+  }
+  return [...byProject.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([project, e]) => {
+      const places = [...e.places].sort().reverse().join(' and ') // workshop before site
+      const gone = e.gone.size ? `; "${[...e.gone].join('", "')}" is no longer a job in Xero` : ''
+      return `${project} (${places} hours${gone})`
+    })
+    .join(', ')
 }
 
 /** The row for a timesheet Xero already holds as approved or paid: never changed by a push. */
@@ -293,6 +370,10 @@ export interface PushChunkInput {
   /** Profile ids of people not paid through Xero payroll: listed as skipped, never sent. */
   notOnXero: Set<string>
   leaves: PushLeave[]
+  /** project id → the Xero job chosen for it in THIS company's Xero (Xero → Project jobs). */
+  jobLinks?: Record<string, JobLink>
+  /** project id → name, for the reasons shown. */
+  projectNames?: Record<string, string>
   /** Read and decide, write nothing. */
   dryRun: boolean
   state: PushState
@@ -384,11 +465,44 @@ export async function pushChunk(input: PushChunkInput): Promise<PushChunkOutput>
   const soleCalendar = calendars.length === 1 ? calendars[0] : null
   const calIdCache = new Map<string, string | null>()
 
-  // Attach a TrackingItemID up front only when payroll Settings names a
-  // timesheet category. Otherwise send none, and let the retry below add the
-  // fallback if Xero insists.
-  const defaultTrackingId = tracking?.required ? (tracking.options[0]?.id ?? null) : null
-  const fallbackTrackingId = tracking?.fallbackOptions[0]?.id ?? null
+  // Jobs. When payroll Settings names a timesheet category, every line says
+  // which job it is for, from the project links. When it names none, lines
+  // are sent without a job, and only if Xero then insists on one are they
+  // split by the links (against the organisation's first tracking category).
+  // A job is never guessed: until 7 Nov 2026 the first option in Xero's list
+  // was attached to every line, which put all hours on one job.
+  // A named category with no active option at all counts as none named
+  // (lines go without a job, as before), so nothing is refused over a job
+  // that cannot be chosen (jobsOf).
+  const { options: jobOptions, upFront: jobsUpFront } = jobsOf(tracking)
+  const jobIds = new Set(jobOptions.map((o) => o.id))
+  const jobNames = new Map(jobOptions.map((o) => [o.id, o.name]))
+  const jobName = (id: string) => jobNames.get(id) ?? id
+  const projectName = (id: string | null) => (id ? (input.projectNames?.[id] ?? 'a project that no longer exists') : 'hours with no project')
+  /** Attendance rows always carry a project (timesheets.project_id is not null): hours without one are a fault, not a choice to make. */
+  const noProject = (emp: PushEmployee, date: string) => new Error(`${emp.name}'s hours on ${date} have no project behind them, so no Xero job can be chosen for them. This should not happen — tell the developer (the attendance rows must carry a project).`)
+  /** For one person: where each part of each day goes, or the projects that have no usable job. */
+  const planJobs = (emp: PushEmployee): { jobOf: JobOf; unlinked: string; noJob: string[] } => {
+    const missing: { project: string; place: WorkPlace; gone?: string }[] = []
+    const noJob = new Set<string>()
+    const dates = new Set<string>()
+    for (const band of PAY_BANDS) for (const [d, h] of Object.entries(emp.byBand[band] ?? {})) if (h > 0) dates.add(d)
+    for (const date of dates) {
+      const parts = emp.parts[date] ?? []
+      if (parts.length === 0 || parts.some((p) => !p.projectId)) throw noProject(emp, date)
+      for (const p of parts) {
+        const t = resolveJob(input.jobLinks, jobIds, p.projectId, p.place)
+        if (t.kind === 'unlinked') missing.push({ project: projectName(p.projectId), place: p.place, gone: t.gone })
+        else if (t.kind === 'none') noJob.add(projectName(p.projectId))
+      }
+    }
+    const jobOf: JobOf = (p) => {
+      const t = resolveJob(input.jobLinks, jobIds, p.projectId, p.place)
+      return t.kind === 'job' ? t.id : null
+    }
+    return { jobOf, unlinked: describeUnlinked(missing), noJob: [...noJob].sort() }
+  }
+  const CHOOSE = 'Choose it on Xero → Project jobs, then push again.'
 
   const existingBy = bulk ? new Map<string, XeroExistingTimesheet[]>() : null
   if (bulk && existingBy) for (const t of bulk) existingBy.set(t.employeeId, [...(existingBy.get(t.employeeId) ?? []), t])
@@ -410,7 +524,10 @@ export async function pushChunk(input: PushChunkInput): Promise<PushChunkOutput>
     const xeroTo = aligned?.to ?? to
     const period = { from: xeroFrom, to: xeroTo }
 
-    const { lines, unmapped } = buildLines(emp, rates, xeroFrom, xeroTo, defaultTrackingId)
+    // The hours and pay rates first: they do not depend on jobs.
+    const plain = buildLines(emp, rates, xeroFrom, xeroTo, null)
+    const { unmapped } = plain
+    let lines = plain.lines
     const un = unmapped.length ? unmapped : undefined
     if (lines.length === 0) {
       return { period, result: { employee: emp.name, ok: false, reason: `No mappable earnings rates (unmapped: ${unmapped.join(', ') || 'none'}).` } }
@@ -425,37 +542,68 @@ export async function pushChunk(input: PushChunkInput): Promise<PushChunkOutput>
     let decision = decideExistingTimesheet(held, span, ourHours)
     if (decision.action === 'keep') return { period, result: keptResult(emp, decision, ourHours, unmapped) }
     let timesheetId = decision.action === 'update' ? decision.timesheetId : null
+
+    // Jobs: split the lines by project. Decided after the check above, so a
+    // timesheet already approved or paid in Xero is never held up by a link.
+    let jobs: { name: string; hours: number }[] | undefined
+    let withJobs = false
+    /** Projects of this person set to "No job" (known once the lines are split by job). */
+    let noJob: string[] = []
+    /**
+     * Switch to lines split by job; the reason when a project has no usable
+     * job. Only called when jobs are used, so a company whose Xero has none
+     * is never held up by anything here.
+     */
+    const useJobs = (): string | null => {
+      const plan = planJobs(emp)
+      if (plan.unlinked) return `No Xero job is chosen for: ${plan.unlinked}. ${CHOOSE}`
+      const built = buildLines(emp, rates, xeroFrom, xeroTo, plan.jobOf, jobName)
+      lines = built.lines; jobs = built.jobs; noJob = plan.noJob; withJobs = true
+      return null
+    }
+    if (jobsUpFront) {
+      const reason = useJobs()
+      if (reason) return { period, result: { employee: emp.name, ok: false, reason, code: 'jobs' } }
+    }
     if (dryRun) {
-      return { period, result: { employee: emp.name, ok: true, action: `would be ${timesheetId ? 'updated' : 'created'}`, note: `${ourHours} h, ${xeroFrom} – ${xeroTo}`, unmapped: un } }
+      return { period, result: { employee: emp.name, ok: true, action: `would be ${timesheetId ? 'updated' : 'created'}`, note: `${ourHours} h, ${xeroFrom} – ${xeroTo}`, unmapped: un, jobs } }
     }
 
-    const post = (trackingItemId: string | null) => x.postTimesheet({
-      employeeId: xe.id, startDate: xeroFrom, endDate: xeroTo, timesheetId,
-      lines: lines.map((l) => ({ ...l, trackingItemId })),
-    })
+    const post = () => x.postTimesheet({ employeeId: xe.id, startDate: xeroFrom, endDate: xeroTo, timesheetId, lines })
     written.add(xe.id)
-    let trackingId = defaultTrackingId
-    let trackingCorrected = false
-    // Send, and self-correct tracking once, based on what Xero says:
-    //  - it wants a TrackingItemID we did not send → retry with the fallback Job option
-    //  - it does not recognise the option we sent → retry without tracking
+    /** Set when Xero's answer about jobs can only be fixed on Xero → Project jobs. */
+    let jobReason: string | null = null
+    // Send, and act on what Xero says about jobs:
+    //  - it wants a job on every line and none was sent (payroll Settings
+    //    names no category, the employee's pay template does) → send again,
+    //    split by the project links;
+    //  - it wants a job on a line whose project is set to "No job", or does
+    //    not accept a job that was sent → stop with the reason. Sending again
+    //    without jobs, as was done before, would lose the allocation silently.
     const send = async (): Promise<XeroPostResult> => {
-      let r = await post(trackingId)
-      if (!r.ok && r.status !== 429 && !trackingCorrected) {
-        const msg = xeroErrorText(r.body)
-        if (!trackingId && fallbackTrackingId && /TrackingItemID is required/i.test(msg)) {
-          trackingCorrected = true
-          trackingId = fallbackTrackingId
-          r = await post(trackingId)
-        } else if (trackingId && /Tracking Option .* does not exist/i.test(msg)) {
-          trackingCorrected = true
-          trackingId = null
-          r = await post(trackingId)
+      let r = await post()
+      if (r.ok || r.status === 429) return r
+      let msg = xeroErrorText(r.body)
+      // Sent without jobs and Xero wants them: once more, split by the links.
+      if (!withJobs && jobOptions.length > 0 && /TrackingItemID is required/i.test(msg)) {
+        jobReason = useJobs()
+        if (jobReason) return r
+        r = await post()
+        if (r.ok || r.status === 429) return r
+        msg = xeroErrorText(r.body)
+      }
+      // Sent with jobs (from the start, or just now) and Xero still objects.
+      if (withJobs) {
+        if (/TrackingItemID is required/i.test(msg)) {
+          jobReason = `Xero wants a job on every line of this timesheet, and ${noJob.length ? noJob.map((n) => `"${n}"`).join(', ') + ' is set to "No job"' : 'one line has none'}. ${CHOOSE}`
+        } else if (/Tracking Option .* does not exist/i.test(msg)) {
+          jobReason = `Xero did not accept one of the jobs on this timesheet (${msg}). Open Xero → Project jobs, choose the jobs for this person's projects again and save, then push again.`
         }
       }
       return r
     }
     let res = await send()
+    if (jobReason) return { period, result: { employee: emp.name, ok: false, reason: jobReason, status: res.status, code: 'jobs' } }
     // Xero says a timesheet exists that the read did not show (it was created
     // in the meantime): look this employee up directly and update it.
     if (!res.ok && res.status !== 429 && !timesheetId && /already exists/i.test(xeroErrorText(res.body))) {
@@ -464,6 +612,7 @@ export async function pushChunk(input: PushChunkInput): Promise<PushChunkOutput>
       if (decision.action === 'update') {
         timesheetId = decision.timesheetId
         res = await send()
+        if (jobReason) return { period, result: { employee: emp.name, ok: false, reason: jobReason, status: res.status, code: 'jobs' } }
       }
     }
     if (res.status === 429) return { wait: res.retryAfter ?? 5 }
@@ -476,6 +625,7 @@ export async function pushChunk(input: PushChunkInput): Promise<PushChunkOutput>
         note: res.ok ? `${ourHours} h as a draft, ${xeroFrom} – ${xeroTo}` : undefined,
         status: res.status,
         unmapped: un,
+        jobs: res.ok ? jobs : undefined,
         error: res.ok ? undefined : xeroErrorText(res.body),
       },
     }
