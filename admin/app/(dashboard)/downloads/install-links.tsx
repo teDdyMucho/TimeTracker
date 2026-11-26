@@ -12,14 +12,17 @@ import { Apple, Smartphone, Copy, Check, ExternalLink, Download } from 'lucide-r
 const IOS_APP_URL = 'https://apps.apple.com/ph/app/timevera/id6787161301'
 // v7.9 APK (workers can add a project from the app, with a duplicate check;
 // the phone's reminders follow the office's switches in Settings → Notifications;
-// the 3:06 pm wording says the clock-in is kept). Built 6 Nov 2026 on EAS from e6618d7.
-// Currently the EAS build artifact (EAS keeps artifacts for a limited time).
+// the 3:06 pm wording says the clock-in is kept). Same app as the 6 Nov build;
+// rebuilt on EAS on 26 Nov 2026 because EAS deletes a preview APK after 14 days
+// (the 6 Nov file went 404 on 19 Nov). THIS LINK EXPIRES ON 2026-12-09: rebuild
+// before then (eas build --platform android --profile preview) or move the
+// file to a durable host (below) and set ANDROID_APK_EAS_URL to ''.
 // Durable host: upload the .apk to Google Drive → Share → "Anyone with the
 // link" → put its file id in ANDROID_APK_FILE_ID and set ANDROID_APK_EAS_URL
 // to ''. (`confirm=t` skips Drive's scan page for files >25 MB.)
 // The 82 MB file is too large for Supabase Storage on this project and *.apk
 // is git-ignored, so it cannot be served from /public either.
-const ANDROID_APK_EAS_URL = 'https://expo.dev/artifacts/eas/D5pArjk4jDILQCyMIoJBfmArH5_BYenVY--g2yZNfm8.apk'
+const ANDROID_APK_EAS_URL = 'https://expo.dev/artifacts/eas/KOoKWNjB-Ax7QB16L8kXqGJXOQPLPXzP0SMKt82VEfg.apk'
 const ANDROID_APK_FILE_ID = '15ypODJ1QJXsD35yiqm1BlYjrkyN-lBeN' // Google Drive — still the 7.4 file
 const ANDROID_APK_URL = ANDROID_APK_EAS_URL
   || `https://drive.usercontent.google.com/download?id=${ANDROID_APK_FILE_ID}&export=download&confirm=t`
