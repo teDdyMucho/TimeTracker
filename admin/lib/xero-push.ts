@@ -37,7 +37,7 @@
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { PAY_BANDS } from './payroll'
-import { jobsOf, resolveJob, splitCents, type JobLink, type WorkPlace } from './xero-jobs'
+import { jobsOf, resolveJob, type JobLink, type WorkPlace } from './xero-jobs'
 import {
   isXeroRateLimit,
   alignToOneCalendar,
@@ -57,8 +57,8 @@ import {
 
 // ── Inputs ───────────────────────────────────────────────────────────────────
 
-/** Part of one day: the hours logged on one project at one place (before the break). */
-export interface PushPart { projectId: string | null; place: WorkPlace; hours: number }
+/** Part of one day: the hours logged on one project at one place (before the break), with that part's share of the day's paid bands. */
+export interface PushPart { projectId: string | null; place: WorkPlace; hours: number; bands: Record<string, number> }
 
 /** One person's hours for the period: band → date → hours (aggregateEmployeeBandsByDay). */
 export interface PushEmployee {
@@ -66,7 +66,7 @@ export interface PushEmployee {
   name: string
   email: string | null
   byBand: Record<string, Record<string, number>>
-  /** date → that day's hours by project and place. Each band's hours of the day are shared between them in proportion. */
+  /** date → that day's hours by project and place, in the order they were worked, each with its share of the day's bands (labour-cost allocateDay). */
   parts: Record<string, PushPart[]>
 }
 
@@ -177,7 +177,7 @@ export function pushDigest(employees: PushEmployee[], notOnXero: Set<string>, le
         PAY_BANDS.map((b) => Object.entries(e.byBand[b] ?? {}).sort(([x], [y]) => x.localeCompare(y))),
         // Which project and place the hours are on, and which job each goes to:
         // a change to either between two requests would split one push in two.
-        Object.entries(e.parts ?? {}).sort(([x], [y]) => x.localeCompare(y)).map(([d, ps]) => [d, ps.map((p) => [p.projectId, p.place, p.hours])]),
+        Object.entries(e.parts ?? {}).sort(([x], [y]) => x.localeCompare(y)).map(([d, ps]) => [d, ps.map((p) => [p.projectId, p.place, p.hours, PAY_BANDS.map((b) => p.bands?.[b] ?? 0)])]),
       ]),
     [...notOnXero].sort(),
     leaves.map((l) => l.key).sort(),
@@ -250,10 +250,11 @@ type JobOf = (part: PushPart) => string | null
  * The timesheet lines for one person, each day's hours on its own day.
  *
  * Without `jobOf`: one line per band that has hours and a matching Xero rate,
- * no job on it. With `jobOf`: one line per band AND job — each band's hours of
- * a day are shared between that day's projects in proportion to the hours
- * logged on them (as the cost reports do), to the hundredth of an hour, so
- * the lines of a band always add up to exactly the band's hours.
+ * no job on it. With `jobOf`: one line per band AND job — each part of a day
+ * (one project at one place) brings its own share of the day's bands, decided
+ * in the order the parts were worked (labour-cost allocateDay: the break off
+ * the earliest hours, then regular, then overtime), the same split the
+ * Timesheets export and the cost reports show.
  */
 function buildLines(
   emp: PushEmployee, rates: XeroEarningsRate[], xeroFrom: string, xeroTo: string, jobOf: JobOf | null,
@@ -289,7 +290,10 @@ function buildLines(
       const cents = Math.round(h * 100)
       const parts = jobOf ? (emp.parts?.[date] ?? []) : []
       if (!jobOf || parts.length === 0) { add('', i, cents); continue }
-      const shares = splitCents(cents, parts.map((p) => p.hours))
+      // The parts' shares of this band add up to the band's hours (allocateDay); a hundredth of
+      // rounding either way lands on the last part so the timesheet still equals the pay run.
+      const shares = parts.map((p) => Math.round((p.bands?.[band] ?? 0) * 100))
+      shares[shares.length - 1] += cents - shares.reduce((a, b) => a + b, 0)
       parts.forEach((p, k) => add(jobOf(p) ?? '', i, shares[k]))
     }
     // A fixed order: by job name, the line without a job last.

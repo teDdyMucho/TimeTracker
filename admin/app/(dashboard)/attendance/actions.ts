@@ -214,3 +214,68 @@ export async function deleteAttendanceAction(formData: FormData) {
   revalidatePath('/attendance')
   revalidatePath('/')
 }
+
+/**
+ * Hours logged by hand on the phone ("Log hours": a timesheet row with no
+ * clock session) have no clock-in to review, but they are attendance all the
+ * same: until approved they are not paid, and until 28 Nov 2026 nobody could
+ * approve them, because the Attendance page listed clock sessions only, so
+ * they stayed "submitted" for good (Dylan Bell, 13 and 16 Nov 2026). This
+ * sets the row's own status; the pay run and the Xero push read it.
+ */
+async function setByHandReview(timesheetId: string, decision: 'approved' | 'rejected'): Promise<string | null> {
+  const admin = createAdminClient()
+  const { data: row } = await admin
+    .from('timesheets')
+    .select('profile_id, work_date, hours, clock_session_id, status, projects(name)')
+    .eq('id', timesheetId)
+    .maybeSingle()
+  if (!row) return 'That entry no longer exists.'
+  if (row.clock_session_id) return 'That entry is a clock session: review it as attendance.'
+  if (row.status === 'locked') return 'Those hours are already paid and cannot be changed.'
+  const viewer = await getViewer()
+  if (viewer.role === 'supervisor' && !canAct(viewer, row.profile_id)) return 'You can only review attendance for your own team.'
+
+  const { error } = await admin.from('timesheets').update({ status: decision }).eq('id', timesheetId).is('clock_session_id', null).neq('status', 'locked')
+  if (error) return error.message
+  // Rejected hours cannot carry an open overtime request: nobody should be asked to approve overtime that will not be paid.
+  if (decision === 'rejected') {
+    await admin.from('overtime_requests').update({ status: 'rejected', decided_at: new Date().toISOString() }).eq('timesheet_id', timesheetId).eq('status', 'pending')
+    await admin.from('timesheets').update({ overtime_status: 'rejected' }).eq('id', timesheetId).eq('overtime_status', 'pending')
+  }
+
+  const approved = decision === 'approved'
+  const project = (row as any).projects?.name as string | undefined
+  await admin.from('notifications').insert({
+    profile_id: row.profile_id,
+    type: approved ? 'attendance_approved' : 'attendance_rejected',
+    title: approved ? 'Hours approved' : 'Hours rejected',
+    body: approved
+      ? `The ${Number(row.hours)} h you logged for ${row.work_date}${project ? ` (${project})` : ''} were approved.`
+      : `The ${Number(row.hours)} h you logged for ${row.work_date}${project ? ` (${project})` : ''} were rejected. Those hours won't be paid — contact your supervisor if this is a mistake.`,
+  })
+  revalidatePath('/attendance')
+  revalidatePath('/')
+  return null
+}
+
+export async function approveByHandHoursAction(formData: FormData) {
+  await setByHandReview(formData.get('id') as string, 'approved')
+}
+
+export async function rejectByHandHoursAction(formData: FormData) {
+  await setByHandReview(formData.get('id') as string, 'rejected')
+}
+
+/** Delete hours logged by hand (a duplicate of a clocked day, for example). Admins only; the overtime request on it goes with it. */
+export async function deleteByHandHoursAction(timesheetId: string): Promise<string | null> {
+  if (!timesheetId) return 'Nothing to delete.'
+  if ((await getViewer()).role !== 'admin') return 'Only an administrator can delete hours.'
+  const admin = createAdminClient()
+  const { data: gone, error } = await admin.from('timesheets').delete().eq('id', timesheetId).is('clock_session_id', null).neq('status', 'locked').select('id')
+  if (error) return error.message
+  if (!gone?.length) return 'Those hours were not deleted: they are already paid, or they are a clock session.'
+  revalidatePath('/attendance')
+  revalidatePath('/')
+  return null
+}

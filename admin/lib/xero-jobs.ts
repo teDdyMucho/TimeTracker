@@ -12,7 +12,9 @@
  * site hours, and separately for each company's Xero (an ARKO employee who
  * works on a Build One project is paid through ARKO's Xero, so that project
  * needs a job in ARKO's Xero too). The push splits each person's hours by
- * project and place and sends one line per pay band and job.
+ * project and place — in the order they were worked, the same split the
+ * Timesheets export shows (labour-cost allocateDay) — and sends one line per
+ * pay band and job.
  *
  * The links live in one `settings` row (key `xero_job_links`), edited on
  * Xero → Project jobs. Only saved links are used by a push: a suggestion by
@@ -124,30 +126,6 @@ export function resolveJob(
   if (id === NO_JOB) return { kind: 'none' }
   if (!optionIds.has(id)) return { kind: 'unlinked', gone: (place === 'workshop' ? link?.workshopName : link?.siteName) ?? 'a job that is no longer in Xero' }
   return { kind: 'job', id }
-}
-
-// ── Splitting hours ──────────────────────────────────────────────────────────
-
-/**
- * Share `totalCents` between weights so the shares add up to exactly the
- * total (largest remainder). Hours are sent to Xero to two decimals; rounding
- * each share by itself would lose or invent a hundredth of an hour, and the
- * timesheet total would no longer equal the pay run's.
- */
-export function splitCents(totalCents: number, weights: number[]): number[] {
-  const n = weights.length
-  if (n === 0) return []
-  const total = Math.max(0, Math.round(totalCents))
-  const w = weights.map((x) => Math.max(0, Math.round(x * 100)))
-  const sum = w.reduce((a, b) => a + b, 0)
-  if (sum === 0) return w.map((_, i) => (i === 0 ? total : 0))
-  const shares = w.map((x) => Math.floor((total * x) / sum))
-  let rest = total - shares.reduce((a, b) => a + b, 0)
-  const order = w
-    .map((x, i) => ({ i, rem: (total * x) % sum }))
-    .sort((a, b) => b.rem - a.rem || a.i - b.i)
-  for (let k = 0; rest > 0 && k < order.length; k++, rest--) shares[order[k].i]++
-  return shares
 }
 
 // ── Suggestions by name ──────────────────────────────────────────────────────

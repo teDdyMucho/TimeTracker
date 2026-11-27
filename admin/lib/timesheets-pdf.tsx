@@ -24,6 +24,12 @@ export interface TimesheetPdfRow {
   decidedAt: string
   attendance: string
   autoClosed: boolean
+  /** "Clocked" or "By hand" (hours logged on the phone without a clock-in). */
+  entry?: string
+  /** False for a row still awaiting review: its split is not shown, because it is not in the pay run yet. */
+  counted?: boolean
+  /** e.g. "Possible duplicate: also clocked 06:41 am–03:06 pm that day". */
+  note?: string
 }
 
 export interface TimesheetsPdfProps {
@@ -64,7 +70,10 @@ const styles = StyleSheet.create({
 
 export function TimesheetsPdf({ heading, meta, generatedAt, sections }: TimesheetsPdfProps) {
   const grand = sections.flatMap((s) => s.rows)
-  const sum = (rows: TimesheetPdfRow[], k: keyof TimesheetPdfRow) => rows.reduce((a, r) => a + Number(r[k] || 0), 0)
+  // Subtotals are over counted rows, so worked = break + regular + overtime + pending; what awaits review is said beside them.
+  const sum = (rows: TimesheetPdfRow[], k: keyof TimesheetPdfRow) => rows.filter((r) => r.counted !== false).reduce((a, r) => a + Number(r[k] || 0), 0)
+  const notCounted = (rows: TimesheetPdfRow[]) => rows.filter((r) => r.counted === false)
+  const pendingNote = (rows: TimesheetPdfRow[]) => { const n = notCounted(rows); return n.length ? ` · ${n.length} row${n.length === 1 ? '' : 's'} (${hrs(n.reduce((a, r) => a + r.worked, 0))}) awaiting review, not counted` : '' }
   return (
     <Document>
       <Page size="A4" orientation="landscape" style={styles.page}>
@@ -73,7 +82,7 @@ export function TimesheetsPdf({ heading, meta, generatedAt, sections }: Timeshee
             <Text style={styles.docTitle}>{heading}</Text>
             <Text style={styles.meta}>{meta}</Text>
           </View>
-          <Text style={styles.meta}>Break 30 min on days of 5 h+ · 7.6 h regular · overtime paid once approved</Text>
+          <Text style={styles.meta}>Break 30 min on days of 5 h+ · 7.6 h regular · overtime paid once approved · split shown for approved rows only</Text>
         </View>
         <View style={styles.rule} />
 
@@ -101,15 +110,18 @@ export function TimesheetsPdf({ heading, meta, generatedAt, sections }: Timeshee
               <View key={i} style={styles.row}>
                 <Text style={styles.cDate}>{r.date}</Text>
                 <Text style={styles.cCompany}>{r.company}</Text>
-                <Text style={styles.cProject}>{r.project}</Text>
+                <View style={styles.cProject}>
+                  <Text>{r.project}</Text>
+                  {r.note ? <Text style={styles.sub}>{r.note}</Text> : null}
+                </View>
                 <Text style={styles.cLoc}>{r.location}</Text>
                 <Text style={styles.cTime}>{r.clockIn}</Text>
                 <Text style={styles.cTime}>{r.clockOut}{r.autoClosed ? ' *' : ''}</Text>
                 <Text style={styles.cNum}>{hrs(r.worked)}</Text>
-                <Text style={styles.cNum}>{hrs(r.breakHours)}</Text>
-                <Text style={styles.cNum}>{hrs(r.regular)}</Text>
-                <Text style={styles.cNum}>{hrs(r.overtime)}</Text>
-                <Text style={styles.cNum}>{hrs(r.pendingOvertime)}</Text>
+                <Text style={styles.cNum}>{r.counted === false ? '' : hrs(r.breakHours)}</Text>
+                <Text style={styles.cNum}>{r.counted === false ? '' : hrs(r.regular)}</Text>
+                <Text style={styles.cNum}>{r.counted === false ? '' : hrs(r.overtime)}</Text>
+                <Text style={styles.cNum}>{r.counted === false ? '' : hrs(r.pendingOvertime)}</Text>
                 <Text style={styles.cStatus}>{r.attendance}</Text>
                 <View style={styles.cApprover}>
                   <Text>{r.otStatus === 'none' ? '—' : r.otStatus}</Text>
@@ -118,7 +130,7 @@ export function TimesheetsPdf({ heading, meta, generatedAt, sections }: Timeshee
               </View>
             ))}
             <View style={styles.subtotal}>
-              <Text style={styles.subtotalLabel}>{sec.title} — {sec.rows.length} day{sec.rows.length === 1 ? '' : 's'}</Text>
+              <Text style={styles.subtotalLabel}>{sec.title} — {sec.rows.length} row{sec.rows.length === 1 ? '' : 's'}{pendingNote(sec.rows)}</Text>
               <Text style={styles.subtotalVal}>{hrs(sum(sec.rows, 'worked'))}</Text>
               <Text style={styles.subtotalVal}>{hrs(sum(sec.rows, 'breakHours'))}</Text>
               <Text style={styles.subtotalVal}>{hrs(sum(sec.rows, 'regular'))}</Text>
@@ -131,7 +143,7 @@ export function TimesheetsPdf({ heading, meta, generatedAt, sections }: Timeshee
 
         {sections.length > 1 && (
           <View style={[styles.subtotal, { borderTopWidth: 1.5, borderTopColor: BLACK, marginTop: 8 }]}>
-            <Text style={[styles.subtotalLabel, { color: BLACK, fontSize: 8.5 }]}>All employees — {grand.length} days</Text>
+            <Text style={[styles.subtotalLabel, { color: BLACK, fontSize: 8.5 }]}>All employees — {grand.length} rows{pendingNote(grand)}</Text>
             <Text style={[styles.subtotalVal, { fontSize: 8.5 }]}>{hrs(sum(grand, 'worked'))}</Text>
             <Text style={[styles.subtotalVal, { fontSize: 8.5 }]}>{hrs(sum(grand, 'breakHours'))}</Text>
             <Text style={[styles.subtotalVal, { fontSize: 8.5 }]}>{hrs(sum(grand, 'regular'))}</Text>
@@ -142,7 +154,7 @@ export function TimesheetsPdf({ heading, meta, generatedAt, sections }: Timeshee
         )}
 
         <View style={styles.footer} fixed>
-          <Text>Timevera — Build One / ARKO Joinery · * clocked out automatically at 3:06 pm</Text>
+          <Text>Timevera — Build One / ARKO Joinery · * clocked out automatically at 3:06 pm · "by hand" = hours logged on the phone without a clock-in</Text>
           <Text>Generated {generatedAt}</Text>
         </View>
       </Page>

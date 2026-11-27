@@ -142,7 +142,7 @@ export async function POST(req: NextRequest) {
   //    only this entity's rows contribute hours (see aggregateEmployeeBandsByDay).
   const tsRows = await allRows((a, b) => admin
     .from('timesheets')
-    .select('id, profile_id, project_id, work_location, work_date, hours, overtime_status, business_entity_id, profiles!timesheets_profile_id_fkey!inner(name, email, flat_rate, status, employer_entity_id, xero_payroll, unpaid_break_exempt)')
+    .select('id, profile_id, project_id, work_location, work_date, hours, overtime_status, business_entity_id, created_at, clock_sessions(clocked_in_at), profiles!timesheets_profile_id_fkey!inner(name, email, flat_rate, status, employer_entity_id, xero_payroll, unpaid_break_exempt)')
     .eq('profiles.status', 'active') // deactivated staff are never pushed
     .gte('work_date', from).lte('work_date', to)
     .eq('status', 'approved') // only approved attendance is paid

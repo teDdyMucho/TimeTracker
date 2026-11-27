@@ -7,6 +7,7 @@ import PhotoPreview from './photo-preview'
 import AttendanceFilter from './attendance-filter'
 import AttendanceForm from './attendance-form'
 import EditAttendanceButton from './edit-attendance-button'
+import ByHandRowView, { type ByHandRow } from './by-hand-row'
 import { approveAttendanceAction, rejectAttendanceAction } from './actions'
 import { getViewer, NO_ROWS_ID } from '@/lib/viewer'
 
@@ -102,7 +103,7 @@ export default async function AttendancePage({
   let query = admin
     .from('clock_sessions')
     .select(`
-      id, work_date, work_location, clocked_in_at, clocked_out_at,
+      id, profile_id, work_date, work_location, clocked_in_at, clocked_out_at,
       clock_in_lat, clock_in_lng, clock_in_address, selfie_url, review_status, auto_closed,
       project_id,
       profiles ( name, email ),
@@ -141,6 +142,51 @@ export default async function AttendancePage({
   const active = rows.filter((r) => !r.clocked_out_at)
   const history = rows.filter((r) => r.clocked_out_at)
   const sorted = [...active, ...history]
+
+  // Hours logged by hand on the phone ("Log hours"): timesheet rows with no
+  // clock session. They are attendance too — unpaid until approved — and
+  // until 28 Nov 2026 they were not listed anywhere, so nobody could approve
+  // or reject them. Same filters as the sessions.
+  let byHandQuery = admin
+    .from('timesheets')
+    .select('id, profile_id, work_date, work_location, hours, status, overtime_status, created_at, profiles!timesheets_profile_id_fkey(name, email), projects(name), business_entities(name)')
+    .is('clock_session_id', null)
+    .order('work_date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(200)
+  if (hasRange) byHandQuery = byHandQuery.gte('work_date', fromDate).lte('work_date', toDate)
+  else if (date) byHandQuery = byHandQuery.eq('work_date', date)
+  if (employeeId) byHandQuery = byHandQuery.eq('profile_id', employeeId)
+  if (entityId) byHandQuery = byHandQuery.eq('business_entity_id', entityId)
+  if (teamIds) byHandQuery = byHandQuery.in('profile_id', teamIds.length ? teamIds : [NO_ROWS_ID])
+  const { data: byHandData } = await byHandQuery
+  const byHand = (byHandData ?? []) as unknown as ByHandRow[]
+  // The overtime request on a by-hand row, if any.
+  const otByHand = new Map<string, { status: string; approver: string | null; decidedAt: string | null }>()
+  if (byHand.length) {
+    const { data: ots } = await admin.from('overtime_requests').select('timesheet_id, status, supervisor_id, decided_by, decided_at').in('timesheet_id', byHand.map((r) => r.id))
+    const who = [...new Set((ots ?? []).flatMap((o: any) => [o.decided_by, o.supervisor_id]).filter(Boolean))]
+    const { data: names } = who.length ? await admin.from('profiles').select('id, name').in('id', who) : { data: [] }
+    const nm = new Map((names ?? []).map((p: any) => [p.id, p.name as string]))
+    for (const o of (ots ?? []) as any[]) {
+      const person = o.decided_by ?? o.supervisor_id
+      if (!otByHand.has(o.timesheet_id)) otByHand.set(o.timesheet_id, { status: o.status, approver: person ? (nm.get(person) ?? null) : null, decidedAt: o.decided_at })
+    }
+  }
+  // Clock sessions of the same person on the same day, to point out a shift recorded twice.
+  const clockedSameDay = (r: ByHandRow) => rows
+    .filter((x) => x.profile_id === r.profile_id && x.work_date === r.work_date && x.clocked_out_at)
+    .map((x) => `${formatTime(x.clocked_in_at)} – ${formatTime(x.clocked_out_at)}`)
+  // One list, newest day first: sessions on the clock first, then everything by day and time.
+  type Item = { kind: 'session'; s: any; at: string } | { kind: 'byhand'; r: ByHandRow; at: string }
+  const items: Item[] = [
+    ...active.map((s): Item => ({ kind: 'session', s, at: '9999' })),
+    ...[
+      ...history.map((s): Item => ({ kind: 'session', s, at: `${s.work_date}|${s.clocked_in_at}` })),
+      ...byHand.map((r): Item => ({ kind: 'byhand', r, at: `${r.work_date}|${r.created_at}` })),
+    ].sort((a, b) => b.at.localeCompare(a.at)),
+  ]
+  const total = sorted.length + byHand.length
 
   // TV3: the overtime request behind each session — who it went to, who decided, when.
   const otBySession = new Map<string, { status: string; approver: string | null; decidedAt: string | null }>()
@@ -184,10 +230,10 @@ export default async function AttendancePage({
         title="Attendance"
         subtitle={
           hasRange
-            ? `${sorted.length} session${sorted.length !== 1 ? 's' : ''} · ${formatDate(fromDate)} – ${formatDate(toDate)}`
+            ? `${total} record${total !== 1 ? 's' : ''}${byHand.length ? ` (${byHand.length} logged by hand)` : ''} · ${formatDate(fromDate)} – ${formatDate(toDate)}`
             : selection === 'all'
             ? `${active.length} currently on the clock · auto-refreshes every 30s`
-            : `${sorted.length} session${sorted.length !== 1 ? 's' : ''} on ${formatDate(date)}`
+            : `${total} record${total !== 1 ? 's' : ''}${byHand.length ? ` (${byHand.length} logged by hand)` : ''} on ${formatDate(date)}`
         }
         action={
           isAdmin ? <AttendanceForm employees={employees} projects={projects} companies={companies} /> : undefined
@@ -217,7 +263,7 @@ export default async function AttendancePage({
       </div>
 
       <Card>
-        {sorted.length === 0 ? (
+        {items.length === 0 ? (
           <p className="text-muted text-sm py-8 text-center">
             {date ? `No attendance on ${formatDate(date)}.` : 'No attendance records yet.'}
           </p>
@@ -242,7 +288,11 @@ export default async function AttendancePage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {sorted.map((s) => {
+                {items.map((item) => {
+                  if (item.kind === 'byhand') {
+                    return <ByHandRowView key={item.r.id} row={item.r} isAdmin={isAdmin} formatDate={formatDate} clockedSameDay={clockedSameDay(item.r)} ot={otByHand.get(item.r.id) ?? null} fmtWhen={fmtWhen} />
+                  }
+                  const s = item.s
                   const isActive = !s.clocked_out_at
                   const review = (s.review_status ?? 'pending') as 'pending' | 'approved' | 'rejected'
                   return (
@@ -256,7 +306,7 @@ export default async function AttendancePage({
                           <PhotoPreview src={s.selfie_url} name={s.profiles?.name ?? 'Employee'} />
                         ) : (
                           <div className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-slate-400 text-xs font-bold">
-                            {(s.profiles?.name ?? 'E')[0].toUpperCase()}
+                            {(s.profiles?.name || 'E').charAt(0).toUpperCase()}
                           </div>
                         )}
                       </td>

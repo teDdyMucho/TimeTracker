@@ -21,6 +21,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { classifyDay, grossPay, PAY_BANDS, type PayBand, type PayConfig } from '@/lib/payroll'
+import { allRows } from '@/lib/all-rows'
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100
 
@@ -204,6 +205,8 @@ export function primaryEntityForDay(hoursByEntity: Map<string, number>): string 
 // ─── Inputs ───────────────────────────────────────────────────────────────────
 
 export interface CostRow {
+  /** The timesheet row's id (per-row figures are reported by it). */
+  id?: string
   profile_id: string
   project_id: string | null
   business_entity_id: string
@@ -212,6 +215,10 @@ export interface CostRow {
   hours: number
   overtime_status: string | null
   status: string
+  /** Clock-in time of the session behind the row; null for hours logged by hand on the phone. */
+  started_at?: string | null
+  /** When the row was entered — the order of rows that have no clock-in. */
+  created_at?: string | null
 }
 
 export interface OvertimeDecision {
@@ -246,6 +253,14 @@ export interface CostInputs {
   otDecisions?: Record<string, OvertimeDecision>
 }
 
+/** What one timesheet row contributes to its day: its hours worked and its share (allocateDay). */
+export interface RowFigures extends RowAllocation {
+  profileId: string
+  date: string
+  entityId: string
+  hours: number
+}
+
 export interface CostScope {
   from: string
   to: string
@@ -259,18 +274,21 @@ export interface CostScope {
 /** Load everything the engine needs for a date range (service-role client). */
 export async function loadCostInputs(admin: SupabaseClient, scope: CostScope): Promise<CostInputs> {
   const statuses = scope.statuses ?? ['approved']
-  let q = admin
-    .from('timesheets')
-    .select('id, profile_id, project_id, business_entity_id, work_location, work_date, hours, overtime_status, status, profiles!inner(status)')
-    .eq('profiles.status', 'active')
-    .gte('work_date', scope.from)
-    .lte('work_date', scope.to)
-    .in('status', statuses)
-  // Entity / project filters are NOT applied here (see CostInputs.scope).
-  if (scope.employeeId) q = q.eq('profile_id', scope.employeeId)
+  // Entity / project filters are NOT applied here (see CostInputs.scope). Read page by page (lib/all-rows).
+  const tsRows = allRows<any>((a, b) => {
+    let q = admin
+      .from('timesheets')
+      .select('id, profile_id, project_id, business_entity_id, work_location, work_date, hours, overtime_status, status, created_at, profiles!timesheets_profile_id_fkey!inner(status), clock_sessions(clocked_in_at)')
+      .eq('profiles.status', 'active')
+      .gte('work_date', scope.from)
+      .lte('work_date', scope.to)
+      .in('status', statuses)
+    if (scope.employeeId) q = q.eq('profile_id', scope.employeeId)
+    return q.order('id').range(a, b)
+  }).then((data) => ({ data }))
 
   const [tsRes, holRes, entRes, rateRes, profRes, projRes] = await Promise.all([
-    q,
+    tsRows,
     admin.from('public_holidays').select('date').gte('date', scope.from).lte('date', scope.to),
     admin.from('business_entities').select('id, name, pay_config'),
     admin.from('pay_rates').select('profile_id, hourly_rate, effective_from, created_at'),
@@ -279,6 +297,7 @@ export async function loadCostInputs(admin: SupabaseClient, scope: CostScope): P
   ])
 
   const rows = ((tsRes.data ?? []) as any[]).map((r) => ({
+    id: r.id,
     profile_id: r.profile_id,
     project_id: r.project_id ?? null,
     business_entity_id: r.business_entity_id,
@@ -287,6 +306,8 @@ export async function loadCostInputs(admin: SupabaseClient, scope: CostScope): P
     hours: Number(r.hours),
     overtime_status: r.overtime_status ?? null,
     status: r.status,
+    started_at: r.clock_sessions?.clocked_in_at ?? null,
+    created_at: r.created_at ?? null,
   })) as CostRow[]
 
   const rateHistory = buildRateHistory((rateRes.data ?? []) as RateRow[])
@@ -432,6 +453,8 @@ export interface CostBreakdown {
   byProjectEmployee: ProjectEmployeeHours[]
   byLocation: { site: { hours: number; cost: number }; workshop: { hours: number; cost: number } }
   days: EmployeeDayCost[]
+  /** Every in-scope row's share of its day, by timesheet id (the Timesheets export shows it per row). */
+  rows: Record<string, RowFigures>
 }
 
 function bucket<T extends CostBucket>(map: Map<string, T>, id: string, make: () => T): T {
@@ -492,7 +515,82 @@ function groupDays(rows: CostRow[], configs: Record<string, PayConfigEx>, breakE
       g.paid = round2(g.total - g.breakHours)
     }
   }
+  for (const g of groups.values()) g.rows = dayOrder(g.rows)
   return groups
+}
+
+/** Rows in the order they were worked: by clock-in time; hours logged by hand (no clock-in) last, in the order they were entered. */
+export function dayOrder<T extends { started_at?: string | null; created_at?: string | null; id?: string }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => {
+    const sa = a.started_at ?? '', sb = b.started_at ?? ''
+    if (sa && sb && sa !== sb) return sa < sb ? -1 : 1
+    if (sa && !sb) return -1
+    if (!sa && sb) return 1
+    const ca = a.created_at ?? '', cb = b.created_at ?? ''
+    if (ca !== cb) return ca < cb ? -1 : 1
+    return (a.id ?? '').localeCompare(b.id ?? '')
+  })
+}
+
+/** One row's share of its day (allocateDay). */
+export interface RowAllocation {
+  /** The unpaid break taken from this row. */
+  breakHours: number
+  /** This row's paid hours per band. */
+  bands: Record<PayBand, number>
+  /** This row's weekday hours over the cap whose overtime is not approved (unpaid for now). */
+  pendingOvertime: number
+}
+
+/**
+ * Share one employee-day between its rows in the order they were worked: the
+ * break comes off the earliest hours, the first 7.6 paid hours are regular,
+ * what follows is overtime (tier 1, then tier 2), and hours over the cap whose
+ * overtime is not approved come last. On a weekend or public holiday every
+ * paid hour is at that day's rate. Rows must be in day order (groupDays keeps
+ * them so). Counted in hundredths of an hour: the rows' bands add up to the
+ * day's bands exactly.
+ *
+ * Until 28 Nov 2026 a day was shared between its rows in proportion to their
+ * hours, so a 7:00–3:06 shift followed by an hour's overtime showed overtime on
+ * both rows (Build One, Chanelle's email of 20 Nov 2026).
+ */
+export function allocateDay(
+  rows: { hours: number }[],
+  day: { breakHours: number; bands: Partial<Record<PayBand, number>>; pendingOvertime: number },
+): RowAllocation[] {
+  const cents = (n: number) => Math.round((n || 0) * 100)
+  const out: RowAllocation[] = rows.map(() => ({ breakHours: 0, bands: Object.fromEntries(PAY_BANDS.map((b) => [b, 0])) as Record<PayBand, number>, pendingOvertime: 0 }))
+  if (rows.length === 0) return out
+  const segments: { key: PayBand | 'pending'; left: number }[] = []
+  for (const b of PAY_BANDS) if ((day.bands[b] ?? 0) > 0) segments.push({ key: b, left: cents(day.bands[b]!) })
+  if (day.pendingOvertime > 0) segments.push({ key: 'pending', left: cents(day.pendingOvertime) })
+  let breakLeft = cents(day.breakHours)
+  let seg = 0
+  const give = (i: number, key: PayBand | 'pending', n: number) => {
+    if (key === 'pending') out[i].pendingOvertime += n
+    else out[i].bands[key] += n
+  }
+  rows.forEach((r, i) => {
+    let room = cents(r.hours)
+    const rest = Math.min(breakLeft, room)
+    out[i].breakHours += rest; breakLeft -= rest; room -= rest
+    while (room > 0 && seg < segments.length) {
+      const n = Math.min(room, segments[seg].left)
+      give(i, segments[seg].key, n)
+      segments[seg].left -= n; room -= n
+      if (segments[seg].left <= 0) seg++
+    }
+  })
+  // A hundredth left over by rounding goes on the last row, so the day's bands are met exactly.
+  const last = rows.length - 1
+  for (; seg < segments.length; seg++) give(last, segments[seg].key, segments[seg].left)
+  if (breakLeft > 0) out[last].breakHours += breakLeft
+  for (const o of out) {
+    o.breakHours = o.breakHours / 100; o.pendingOvertime = o.pendingOvertime / 100
+    for (const b of PAY_BANDS) o.bands[b] = o.bands[b] / 100
+  }
+  return out
 }
 
 export function computeLabourCost(inputs: CostInputs): CostBreakdown {
@@ -517,16 +615,12 @@ export function computeLabourCost(inputs: CostInputs): CostBreakdown {
   let totalHours = 0, paidHours = 0, breakHours = 0, pendingOvertimeHours = 0
   let totalCost = 0, ordinaryCost = 0, overtimeHours = 0, overtimeCost = 0
 
+  const rowFigures: Record<string, RowFigures> = {}
+
   for (const g of groups.values()) {
     if (entityScope && g.entityId !== entityScope) continue
     const scopedRows = projectScope ? g.rows.filter((r) => r.project_id === projectScope) : g.rows
     if (scopedRows.length === 0) continue
-    // Fraction of this employee-day that is in scope (1 unless a project
-    // filter is on). The day's cost is apportioned to projects by hours, so
-    // the in-scope share of every figure is this fraction of the day's figure.
-    const scopedHours = projectScope ? round2(scopedRows.reduce((s, r) => s + r.hours, 0)) : g.total
-    const f = g.total > 0 && scopedHours < g.total ? scopedHours / g.total : 1
-    const sc = (v: number) => (f === 1 ? v : round2(v * f))
 
     const cfg = configs[g.entityId] ?? normalizePayConfig(null)
     // The rate in force on the day the work was done (a pay rise part-way
@@ -537,56 +631,78 @@ export function computeLabourCost(inputs: CostInputs): CostBreakdown {
     const bandHours = Object.fromEntries(PAY_BANDS.map((b) => [b, 0])) as Record<PayBand, number>
     for (const [band, h] of Object.entries(banding.bands)) bandHours[band as PayBand] = h as number
     const { gross, bandCost } = grossPay(bandHours, rate, cfg)
-    const dayOtHours = round2(LOADED_BANDS.reduce((s, b) => s + bandHours[b], 0))
-    const dayOtCost = round2(LOADED_BANDS.reduce((s, b) => s + bandCost[b], 0))
-    const dayPaid = round2(g.paid - banding.pendingOvertime)
     const decision = inputs.otDecisions?.[`${g.profileId}|${g.date}`]
 
+    // Each row's share of the day in clock order, and its cost at the day's
+    // price per band. The last row absorbs the rounding of the costs, so the
+    // rows add up to the day exactly. Shares are decided on the WHOLE day; a
+    // project filter then picks rows, so a filtered report always reconciles
+    // with the unfiltered one and with payroll.
+    const allocs = allocateDay(g.rows, { breakHours: g.breakHours, bands: bandHours, pendingOvertime: banding.pendingOvertime })
+    const unit = Object.fromEntries(PAY_BANDS.map((b) => [b, bandHours[b] > 0 ? bandCost[b] / bandHours[b] : 0])) as Record<PayBand, number>
+    const rowCost = allocs.map((al) => round2(PAY_BANDS.reduce((t, b) => t + al.bands[b] * unit[b], 0)))
+    const rowOtCost = allocs.map((al) => round2(LOADED_BANDS.reduce((t, b) => t + al.bands[b] * unit[b], 0)))
+    const lastRow = allocs.length - 1
+    rowCost[lastRow] = round2(gross - rowCost.slice(0, lastRow).reduce((t, c) => t + c, 0))
+    rowOtCost[lastRow] = round2(LOADED_BANDS.reduce((t, b) => t + bandCost[b], 0) - rowOtCost.slice(0, lastRow).reduce((t, c) => t + c, 0))
+    g.rows.forEach((r, i) => { if (r.id) rowFigures[r.id] = { profileId: g.profileId, date: g.date, entityId: g.entityId, hours: r.hours, ...allocs[i] } })
+
+    // The in-scope part of the day is the sum of its in-scope rows.
+    const at = new Map(g.rows.map((r, i) => [r, i]))
+    const picked = scopedRows.map((r) => at.get(r)!)
+    const sum = (of: (i: number) => number) => round2(picked.reduce((t, i) => t + of(i), 0))
+    const dHours = sum((i) => g.rows[i].hours)
+    const dBreak = sum((i) => allocs[i].breakHours)
+    const dPending = sum((i) => allocs[i].pendingOvertime)
+    const dBands = Object.fromEntries(PAY_BANDS.map((b) => [b, sum((i) => allocs[i].bands[b])])) as Record<PayBand, number>
+    const dPaid = round2(PAY_BANDS.reduce((t, b) => t + dBands[b], 0))
+    const dCost = sum((i) => rowCost[i])
+    const dOtHours = round2(LOADED_BANDS.reduce((t, b) => t + dBands[b], 0))
+    const dOtCost = sum((i) => rowOtCost[i])
+    const dBandCost = Object.fromEntries(PAY_BANDS.map((b) => [b, sum((i) => allocs[i].bands[b] * unit[b])])) as Record<PayBand, number>
+    dBandCost.regular = round2(dCost - LOADED_BANDS.reduce((t, b) => t + dBandCost[b], 0))
+
     for (const b of PAY_BANDS) {
-      byBand[b].hours = round2(byBand[b].hours + sc(bandHours[b]))
-      byBand[b].cost = round2(byBand[b].cost + sc(bandCost[b]))
+      byBand[b].hours = round2(byBand[b].hours + dBands[b])
+      byBand[b].cost = round2(byBand[b].cost + dBandCost[b])
     }
-    totalHours = round2(totalHours + sc(g.total))
-    paidHours = round2(paidHours + sc(dayPaid))
-    breakHours = round2(breakHours + sc(g.breakHours))
-    pendingOvertimeHours = round2(pendingOvertimeHours + sc(banding.pendingOvertime))
-    totalCost = round2(totalCost + sc(gross))
-    ordinaryCost = round2(ordinaryCost + sc(bandCost.regular))
-    overtimeHours = round2(overtimeHours + sc(dayOtHours))
-    overtimeCost = round2(overtimeCost + sc(dayOtCost))
+    totalHours = round2(totalHours + dHours)
+    paidHours = round2(paidHours + dPaid)
+    breakHours = round2(breakHours + dBreak)
+    pendingOvertimeHours = round2(pendingOvertimeHours + dPending)
+    totalCost = round2(totalCost + dCost)
+    ordinaryCost = round2(ordinaryCost + dBandCost.regular)
+    overtimeHours = round2(overtimeHours + dOtHours)
+    overtimeCost = round2(overtimeCost + dOtCost)
 
     const emp = bucket(byEmployee, g.profileId, () => ({
       id: g.profileId, name: inputs.employeeNames[g.profileId] ?? 'Unknown', hours: 0, cost: 0, overtimeHours: 0, overtimeCost: 0, breakHours: 0, pendingOvertimeHours: 0, projects: [], hasRate: g.profileId in rateHistory,
     }))
-    emp.hours = round2(emp.hours + sc(g.total))
-    emp.cost = round2(emp.cost + sc(gross))
-    emp.overtimeHours = round2(emp.overtimeHours + sc(dayOtHours))
-    emp.overtimeCost = round2(emp.overtimeCost + sc(dayOtCost))
-    emp.breakHours = round2(emp.breakHours + sc(g.breakHours))
-    emp.pendingOvertimeHours = round2(emp.pendingOvertimeHours + sc(banding.pendingOvertime))
+    emp.hours = round2(emp.hours + dHours)
+    emp.cost = round2(emp.cost + dCost)
+    emp.overtimeHours = round2(emp.overtimeHours + dOtHours)
+    emp.overtimeCost = round2(emp.overtimeCost + dOtCost)
+    emp.breakHours = round2(emp.breakHours + dBreak)
+    emp.pendingOvertimeHours = round2(emp.pendingOvertimeHours + dPending)
 
     const ent = bucket(byEntity, g.entityId, () => ({
       id: g.entityId, name: inputs.entityNames[g.entityId] ?? 'Unknown', hours: 0, cost: 0, overtimeHours: 0, overtimeCost: 0, breakHours: 0, pendingOvertimeHours: 0,
     }))
-    ent.hours = round2(ent.hours + sc(g.total))
-    ent.cost = round2(ent.cost + sc(gross))
-    ent.overtimeHours = round2(ent.overtimeHours + sc(dayOtHours))
-    ent.overtimeCost = round2(ent.overtimeCost + sc(dayOtCost))
-    ent.breakHours = round2(ent.breakHours + sc(g.breakHours))
-    ent.pendingOvertimeHours = round2(ent.pendingOvertimeHours + sc(banding.pendingOvertime))
+    ent.hours = round2(ent.hours + dHours)
+    ent.cost = round2(ent.cost + dCost)
+    ent.overtimeHours = round2(ent.overtimeHours + dOtHours)
+    ent.overtimeCost = round2(ent.overtimeCost + dOtCost)
+    ent.breakHours = round2(ent.breakHours + dBreak)
+    ent.pendingOvertimeHours = round2(ent.pendingOvertimeHours + dPending)
 
-    // Apportion the day's hours and cost across the rows (projects / locations)
-    // by hours. Shares are always against the WHOLE day so a project filter
-    // never inflates a project's slice.
     const projectIds = new Set<string>()
-    for (const r of scopedRows) {
-      const share = g.total > 0 ? r.hours / g.total : 0
-      const rowCost = round2(gross * share)
-      const rowOtHours = round2(dayOtHours * share)
-      const rowOtCost = round2(dayOtCost * share)
-      const rowBreak = round2(g.breakHours * share)
-      const rowPending = round2(banding.pendingOvertime * share)
-      const rowRegular = round2(bandHours.regular * share)
+    for (const i of picked) {
+      const r = g.rows[i]
+      const al = allocs[i]
+      const rowOtHours = round2(LOADED_BANDS.reduce((t, b) => t + al.bands[b], 0))
+      const rowBreak = al.breakHours
+      const rowPending = al.pendingOvertime
+      const rowRegular = al.bands.regular
 
       if (r.project_id) {
         projectIds.add(r.project_id)
@@ -595,9 +711,9 @@ export function computeLabourCost(inputs: CostInputs): CostBreakdown {
           hours: 0, cost: 0, overtimeHours: 0, overtimeCost: 0, breakHours: 0, pendingOvertimeHours: 0,
         }))
         pr.hours = round2(pr.hours + r.hours)
-        pr.cost = round2(pr.cost + rowCost)
+        pr.cost = round2(pr.cost + rowCost[i])
         pr.overtimeHours = round2(pr.overtimeHours + rowOtHours)
-        pr.overtimeCost = round2(pr.overtimeCost + rowOtCost)
+        pr.overtimeCost = round2(pr.overtimeCost + rowOtCost[i])
         pr.breakHours = round2(pr.breakHours + rowBreak)
         pr.pendingOvertimeHours = round2(pr.pendingOvertimeHours + rowPending)
         const set = empProjects.get(g.profileId) ?? new Set<string>()
@@ -623,7 +739,7 @@ export function computeLabourCost(inputs: CostInputs): CostBreakdown {
 
       const loc = byLocation[r.work_location]
       loc.hours = round2(loc.hours + r.hours)
-      loc.cost = round2(loc.cost + rowCost)
+      loc.cost = round2(loc.cost + rowCost[i])
     }
 
     days.push({
@@ -632,14 +748,14 @@ export function computeLabourCost(inputs: CostInputs): CostBreakdown {
       date: g.date,
       entityId: g.entityId,
       projectIds: [...projectIds],
-      hours: sc(g.total),
-      paidHours: sc(dayPaid),
-      breakHours: sc(g.breakHours),
-      pendingOvertimeHours: sc(banding.pendingOvertime),
-      bandHours: f === 1 ? bandHours : (Object.fromEntries(PAY_BANDS.map((b) => [b, sc(bandHours[b])])) as Record<PayBand, number>),
-      cost: sc(gross),
-      overtimeHours: sc(dayOtHours),
-      overtimeCost: sc(dayOtCost),
+      hours: dHours,
+      paidHours: dPaid,
+      breakHours: dBreak,
+      pendingOvertimeHours: dPending,
+      bandHours: dBands,
+      cost: dCost,
+      overtimeHours: dOtHours,
+      overtimeCost: dOtCost,
       overtimeStatus: g.otStatus,
       approverName: decision?.approverName ?? null,
       decidedAt: decision?.decidedAt ?? null,
@@ -671,6 +787,7 @@ export function computeLabourCost(inputs: CostInputs): CostBreakdown {
       a.entityName.localeCompare(b.entityName) || a.projectName.localeCompare(b.projectName) || a.employeeName.localeCompare(b.employeeName)),
     byLocation,
     days: days.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name)),
+    rows: rowFigures,
   }
 }
 
@@ -691,6 +808,10 @@ export interface PayrollRow {
   /** The project and place of work. Only the Xero push needs them (job tracking); banding ignores both. */
   project_id?: string | null
   work_location?: string | null
+  /** For the order of a day's rows (allocateDay): the row's id, its session's clock-in, when it was entered. */
+  id?: string
+  clock_sessions?: { clocked_in_at?: string | null } | null
+  created_at?: string | null
   profiles?: { name?: string; email?: string; employer_entity_id?: string | null; unpaid_break_exempt?: boolean | null } | null
 }
 
@@ -707,8 +828,8 @@ export interface EmployeeBandTotals {
   pendingOvertimeHours: number
 }
 
-/** Part of one employee's day: the hours logged on one project at one place (before the break). */
-export interface DayPart { projectId: string | null; place: 'workshop' | 'site'; hours: number }
+/** Part of one employee's day: the hours logged on one project at one place (before the break), and their share of the day's paid bands (allocateDay). */
+export interface DayPart { projectId: string | null; place: 'workshop' | 'site'; hours: number; bands: Record<PayBand, number> }
 
 export interface EmployeeBandsByDay {
   profileId: string
@@ -717,9 +838,10 @@ export interface EmployeeBandsByDay {
   /** band → (work_date → hours on that date). Only bands/dates with hours appear. */
   byBand: Record<PayBand, Record<string, number>>
   /**
-   * work_date → that day's hours by project and place, as logged. The Xero
-   * push shares each band's hours of the day between these in proportion —
-   * the same way the cost reports apportion a day to projects.
+   * work_date → that day's hours by project and place, in the order they were
+   * worked, each with its share of the day's paid bands (allocateDay: the
+   * break off the earliest hours, then regular, then overtime). The Xero push
+   * sends each part's bands under that project's job.
    */
   parts: Record<string, DayPart[]>
   totalHours: number
@@ -751,11 +873,14 @@ function payrollGroups(rows: PayrollRow[], cfg: PayConfigEx, opts: AggregateOpti
   const costRows: CostRow[] = rows
     .filter((r) => r.profile_id)
     .map((r) => ({
+      id: r.id,
       profile_id: r.profile_id,
       project_id: r.project_id ?? null,
       business_entity_id: payCompany(r),
       work_location: r.work_location === 'workshop' ? 'workshop' : 'site',
       work_date: r.work_date,
+      started_at: r.clock_sessions?.clocked_in_at ?? null,
+      created_at: r.created_at ?? null,
       hours: Number(r.hours),
       overtime_status: r.overtime_status ?? null,
       status: 'approved',
@@ -832,16 +957,18 @@ export function aggregateEmployeeBandsByDay(
     for (const [band, h] of Object.entries(banding.bands)) {
       e.byBand[band as PayBand][g.date] = round2((e.byBand[band as PayBand][g.date] ?? 0) + (h as number))
     }
-    // The day's rows by project and place, in a fixed order so the same
-    // attendance always gives the same timesheet lines.
+    // The day's rows by project and place, in the order they were worked
+    // (groupDays keeps g.rows in day order), each with its share of the bands.
     const dayParts = e.parts[g.date] ?? []
-    for (const r of g.rows) {
-      if (!(r.hours > 0)) continue
+    const allocs = allocateDay(g.rows, { breakHours: g.breakHours, bands: banding.bands, pendingOvertime: banding.pendingOvertime })
+    g.rows.forEach((r, i) => {
+      if (!(r.hours > 0)) return
       const same = dayParts.find((p) => p.projectId === r.project_id && p.place === r.work_location)
-      if (same) same.hours = round2(same.hours + r.hours)
-      else dayParts.push({ projectId: r.project_id, place: r.work_location, hours: round2(r.hours) })
-    }
-    dayParts.sort((a, b) => (a.projectId ?? '').localeCompare(b.projectId ?? '') || a.place.localeCompare(b.place))
+      if (same) {
+        same.hours = round2(same.hours + r.hours)
+        for (const b of PAY_BANDS) same.bands[b] = round2(same.bands[b] + allocs[i].bands[b])
+      } else dayParts.push({ projectId: r.project_id, place: r.work_location, hours: round2(r.hours), bands: { ...allocs[i].bands } })
+    })
     if (dayParts.length) e.parts[g.date] = dayParts
     e.totalHours = round2(e.totalHours + g.total)
     e.breakHours = round2(e.breakHours + g.breakHours)

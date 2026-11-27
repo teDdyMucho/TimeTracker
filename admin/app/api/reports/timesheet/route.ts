@@ -4,7 +4,7 @@ import path from 'node:path'
 import { renderToBuffer } from '@react-pdf/renderer'
 import { createAdminClient } from '@/lib/server'
 import { TimesheetPdf, type TimesheetRow } from '@/lib/timesheet-pdf'
-import { labourCost } from '@/lib/labour-cost'
+import { labourCost, dayOrder, LOADED_BANDS } from '@/lib/labour-cost'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -28,10 +28,13 @@ const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100
  * Individual employee fortnightly timesheet PDF.
  *   /api/reports/timesheet?employee=<profileId>&from=YYYY-MM-DD&to=YYYY-MM-DD
  *
- * Built from clock_sessions (clock in/out, location, project). Regular /
- * overtime come from the shared pay engine: 30 min break on days of 5 h or
- * more, 7.6 h regular a day, overtime paid once approved (pending overtime is
- * counted in "total" but not in "overtime").
+ * One row per approved (or paid) attendance record: clocked sessions with
+ * their clock in/out, and hours logged by hand on the phone (no clock-in,
+ * shown as "by hand"). Regular / overtime come from the shared pay engine —
+ * 30 min break on days of 5 h or more, 7.6 h regular a day, overtime paid
+ * once approved (pending overtime is counted in "total" but not in
+ * "overtime") — and a day is shared between its rows in the order they were
+ * worked (labour-cost allocateDay), the same split as the Timesheets export.
  */
 export async function GET(req: NextRequest) {
   const admin = createAdminClient()
@@ -44,54 +47,41 @@ export async function GET(req: NextRequest) {
     return new Response('Missing employee, from or to.', { status: 400 })
   }
 
-  const [{ data: profile }, { data: sessions }] = await Promise.all([
+  const [{ data: profile }, { data: sheets }] = await Promise.all([
     admin.from('profiles').select('name, email').eq('id', employeeId).maybeSingle(),
     admin
-      .from('clock_sessions')
-      .select('work_date, work_location, clocked_in_at, clocked_out_at, review_status, projects(name), business_entities(name)')
+      .from('timesheets')
+      .select('id, work_date, work_location, hours, status, created_at, projects(name), business_entities(name), clock_sessions(clocked_in_at, clocked_out_at)')
       .eq('profile_id', employeeId)
       .gte('work_date', from)
       .lte('work_date', to)
-      .eq('review_status', 'approved') // only approved attendance appears; pending is not yet payable
-      .order('clocked_in_at', { ascending: true }),
+      .in('status', ['approved', 'locked']) // only approved attendance appears; pending is not yet payable
+      .order('work_date', { ascending: true }),
   ])
 
-  const raw = (sessions ?? []) as any[]
+  // By day, and within a day by clock-in with hours logged by hand last (dayOrder; the second sort is stable).
+  const raw = dayOrder(((sheets ?? []) as any[]).map((t) => ({ ...t, started_at: t.clock_sessions?.clocked_in_at ?? null })))
+    .sort((a, b) => a.work_date.localeCompare(b.work_date))
 
-  // The engine's per-day figures (same rules as payroll), shared out across the
-  // day's sessions by hours worked.
+  // The engine's per-row figures (same rules as payroll).
   const cost = await labourCost(admin, { from, to, employeeId, statuses: ['approved', 'locked'] })
-  const dayHours = new Map<string, number>()
-  const dayRegular = new Map<string, number>()
-  const dayOvertime = new Map<string, number>()
-  for (const d of cost.days) {
-    dayHours.set(d.date, round2((dayHours.get(d.date) ?? 0) + d.hours))
-    dayRegular.set(d.date, round2((dayRegular.get(d.date) ?? 0) + d.bandHours.regular))
-    dayOvertime.set(d.date, round2((dayOvertime.get(d.date) ?? 0) + d.overtimeHours))
-  }
 
   const rows: TimesheetRow[] = []
   let entityName = '—'
 
-  for (const s of raw) {
-    if (s.business_entities?.name) entityName = s.business_entities.name
-    const worked = s.clocked_out_at
-      ? Math.max(0, Math.round(((new Date(s.clocked_out_at).getTime() - new Date(s.clocked_in_at).getTime()) / 60_000)) / 60)
-      : 0
-    const total = dayHours.get(s.work_date) ?? 0
-    const share = total > 0 ? worked / total : 0
-    const regular = round2((dayRegular.get(s.work_date) ?? 0) * share)
-    const overtime = round2((dayOvertime.get(s.work_date) ?? 0) * share)
-
+  for (const t of raw) {
+    if (t.business_entities?.name) entityName = t.business_entities.name
+    const fig = cost.rows[t.id]
+    const byHand = !t.clock_sessions
     rows.push({
-      date: fmtDay(s.work_date),
-      clockIn: fmtTime(s.clocked_in_at),
-      clockOut: fmtTime(s.clocked_out_at),
-      location: s.work_location === 'site' ? 'Onsite' : s.work_location === 'workshop' ? 'Offsite' : '—',
-      project: s.projects?.name ?? '—',
-      regularHours: regular,
-      overtimeHours: overtime,
-      totalHours: round2(worked),
+      date: fmtDay(t.work_date),
+      clockIn: byHand ? 'by hand' : fmtTime(t.clock_sessions?.clocked_in_at ?? null),
+      clockOut: byHand ? 'by hand' : fmtTime(t.clock_sessions?.clocked_out_at ?? null),
+      location: t.work_location === 'site' ? 'Onsite' : t.work_location === 'workshop' ? 'Offsite' : '—',
+      project: t.projects?.name ?? '—',
+      regularHours: fig ? round2(fig.bands.regular) : 0,
+      overtimeHours: fig ? round2(LOADED_BANDS.reduce((s, b) => s + fig.bands[b], 0)) : 0,
+      totalHours: round2(Number(t.hours)),
     })
   }
 
